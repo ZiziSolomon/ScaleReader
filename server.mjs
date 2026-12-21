@@ -34,9 +34,8 @@ const DEFAULTS = {
   // Only readable on the server's disk (no download route).
   recordDir: null,
   maxFrameBody: 3 * 1024 * 1024,    // one JPEG frame as a data URL, plus notes
-  framesPerRoom: 300,              // codes last all day now; the 300 MB cap protects the disk
   frameGapMs: 1500,
-  recordCapBytes: 300 * 1024 * 1024,
+  recordCapBytes: 2 * 1024 * 1024 * 1024,   // only to stop a stranger filling the shared disk (29 GB free)
   recordKeepMs: 7 * 24 * 60 * 60 * 1000,
   now: () => Date.now(),
 };
@@ -219,7 +218,6 @@ export function createApp(options = {}) {
     if (!tokenMatches(room, req.headers.authorization)) return send(res, 403, { error: 'Not your room' });
     const now = o.now();
     room.frames ??= 0;
-    if (room.frames >= o.framesPerRoom) return send(res, 429, { error: 'That is enough frames for this code' });
     if (now - (room.lastFrame ?? 0) < o.frameGapMs) return send(res, 429, { error: 'Slow down' });
     if (recordBytes >= o.recordCapBytes) return send(res, 507, { error: 'Recording space is full' });
     room.lastFrame = now;
@@ -253,7 +251,7 @@ export function createApp(options = {}) {
     await writeFile(path.join(dir, `${n}.jpg`), jpeg, { mode: 0o640 });
     await writeFile(path.join(dir, `${n}.json`), notesJson, { mode: 0o640 });
     recordBytes += jpeg.length + notesJson.length;
-    send(res, 200, { saved: room.frames, left: o.framesPerRoom - room.frames });
+    send(res, 200, { saved: room.frames });
   }
 
   function events(req, res, code) {

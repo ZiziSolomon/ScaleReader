@@ -508,8 +508,9 @@ $('resetBox').addEventListener('click', () => {
 // showed, so recognition can be tuned on real frames without setting up again.
 
 const RECORD_EVERY_MS = 2000;
+const FRAMES_PER_RUN = 60;      // each Start records this many, then stops
 const fullCanvas = document.createElement('canvas');
-let recording = false, recBusy = false;
+let recording = false, recBusy = false, runSent = 0;
 
 function setRecording(on, note) {
   recording = on;
@@ -538,7 +539,9 @@ async function sendFrame() {
     });
     const b = await res.json().catch(() => ({}));
     if (res.ok) {
-      setRecording(b.left > 0, `● Recording: ${b.saved} frames sent${b.left > 0 ? ` (${b.left} more allowed)` : '. That is the limit for this code.'}`);
+      runSent++;
+      const more = runSent < FRAMES_PER_RUN;
+      setRecording(more, more ? `● Recording: ${runSent} of ${FRAMES_PER_RUN} frames sent` : `Done: ${FRAMES_PER_RUN} frames sent. Tap Start for another ${FRAMES_PER_RUN}.`);
     } else if (res.status !== 429 || b.error !== 'Slow down') {
       setRecording(false, `Recording stopped: ${b.error || `server said ${res.status}`}`);
     }
@@ -550,6 +553,7 @@ async function sendFrame() {
 }
 setInterval(sendFrame, RECORD_EVERY_MS);
 $('record').addEventListener('click', () => {
+  runSent = 0;
   setRecording(!recording, recording ? 'Recording stopped.' : '● Recording…');
   if (recording) sendFrame();
 });

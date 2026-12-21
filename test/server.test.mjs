@@ -222,12 +222,12 @@ test('recording is off unless the server has somewhere to put it', async () => {
   assert.equal((await frame(room, { jpeg: JPEG })).status, 404);
 });
 
-test('recorded frames are saved with their notes, only by the phone, within limits', async (t) => {
+test('recorded frames are saved with their notes, only by the phone, not too fast', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sr-rec-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   app.server.closeAllConnections();
   await new Promise((r) => app.server.close(r));
-  await start({ recordDir: dir, framesPerRoom: 2, frameGapMs: 1000 });
+  await start({ recordDir: dir, frameGapMs: 1000 });
   const room = await newRoom();
   assert.equal(room.record, true);
 
@@ -241,12 +241,12 @@ test('recorded frames are saved with their notes, only by the phone, within limi
   clock.t += 2000;
   assert.equal((await frame(room, { jpeg: JPEG, label: '<script>' })).status, 200);
   clock.t += 2000;
-  assert.equal((await frame(room, { jpeg: JPEG })).status, 429, 'over the per-code limit');
+  assert.equal((await frame(room, { jpeg: JPEG })).status, 200, 'no per-code limit');
 
   const [sub] = ls(dir);
   assert.match(sub, new RegExp(`_${room.code}$`));
   const files = ls(join(dir, sub)).sort();
-  assert.equal(files.filter((f) => f.endsWith('.jpg')).length, 2);
+  assert.equal(files.filter((f) => f.endsWith('.jpg')).length, 3);
   const notes = JSON.parse(rd(join(dir, sub, files.find((f) => f.endsWith('.json')))));
   assert.equal(notes.label, '12.345');
   assert.equal(notes.read.text, '12.340');
