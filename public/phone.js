@@ -393,22 +393,33 @@ $('auto').addEventListener('click', () => {
   if (!video.videoWidth) return;
   showCalStatus('Looking for the display…', '');
   $('auto').disabled = true;
-  setTimeout(() => {
+  // A single frame can be blurred or caught mid-change: try fresh frames for
+  // about 3 seconds before giving up.
+  const until = performance.now() + 3000;
+  let tries = 0;
+  const attempt = () => {
+    let r;
     try {
-      const r = autoCalibrate(grabFrame(), expected);
-      if (r.ok) {
-        cal = { ...cal, ...r.cal, calibrated: true };
-        saveCal();
-        tracker.reset();
-        showCalStatus(`Set up: reads ${r.result.text}. Slack ${(r.margin * 100).toFixed(0)}% (more is better).`, 'good');
-      } else {
-        showCalStatus(r.reason, 'bad');
-      }
-    } finally {
-      $('auto').disabled = false;
-      draw();
+      r = autoCalibrate(grabFrame(), expected);
+      tries++;
+    } catch (e) {
+      r = { ok: false, reason: String(e) };
     }
-  }, 30);
+    if (r.ok) {
+      cal = { ...cal, ...r.cal, calibrated: true };
+      saveCal();
+      tracker.reset();
+      showCalStatus(`Set up: reads ${r.result.text}. Slack ${(r.margin * 100).toFixed(0)}% (more is better).`, 'good');
+    } else if (performance.now() < until) {
+      showCalStatus(`Looking for the display… (try ${tries})`, '');
+      return setTimeout(attempt, 50);
+    } else {
+      showCalStatus(r.reason, 'bad');
+    }
+    $('auto').disabled = false;
+    draw();
+  };
+  setTimeout(attempt, 30);
 });
 
 $('calibrate').addEventListener('click', () => {

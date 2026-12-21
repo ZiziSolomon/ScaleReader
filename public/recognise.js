@@ -514,76 +514,91 @@ export function calibrate(img, cal, expected, { starts } = {}) {
  * null if nothing plausible is found.
  * img: RGBA { width, height, data } (a camera frame, not prepare()d).
  */
-export function findPanel(img, { gridWidth = 320 } = {}) {
+export function findPanel(img, opts) {
+  return findPanels(img, opts)[0] ?? null;
+}
+
+/**
+ * Every blue region that could be the lit display, most display-like first.
+ * The scale's own box can be in view and is bluer than the display, so no
+ * single cut-off works: regions are collected at three (relative to the
+ * bluest pixels in view), and kept if they fill their outline and are
+ * display-shaped (2-5 times as long as tall). Ranked by how close their
+ * proportions are to the display's, then size. Returns [{ quad, fill, aspect }].
+ */
+export function findPanels(img, { gridWidth = 320, aspect: want = 2.9 } = {}) {
   const step = Math.max(1, Math.floor(img.width / gridWidth));
   const gw = Math.floor(img.width / step), gh = Math.floor(img.height / step);
   const blue = new Float32Array(gw * gh);
   for (let y = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++) {
-      const k = ((y * step) * img.width + x * step) * 4;
+      const k = ((y * step) * img.width + x * step) * (img.channels ?? 4);
       const d = img.data;
       blue[y * gw + x] = d[k + 2] - Math.max(d[k], d[k + 1]);
     }
   }
-  // Threshold relative to the bluest pixels in view (99.5th percentile), so it
-  // doesn't depend on exposure.
   const sorted = Float32Array.from(blue).sort();
   const top = sorted[Math.floor(sorted.length * 0.995)];
-  if (top < 60) return null;                      // nothing vividly blue in view
-  const thr = top * 0.65;
+  if (top < 60) return [];                        // nothing vividly blue in view
 
-  // Largest 4-connected component above the threshold.
-  const label = new Int32Array(gw * gh);
-  let best = null, next = 0;
-  const stack = [];
-  for (let s = 0; s < gw * gh; s++) {
-    if (label[s] || blue[s] < thr) continue;
-    next++;
-    const comp = { n: 0, pts: [] };
-    label[s] = next;
-    stack.push(s);
-    while (stack.length) {
-      const p = stack.pop();
-      const x = p % gw, y = (p - x) / gw;
-      comp.n++;
-      comp.pts.push(x, y);
-      for (const q of [x > 0 ? p - 1 : -1, x < gw - 1 ? p + 1 : -1, y > 0 ? p - gw : -1, y < gh - 1 ? p + gw : -1]) {
-        if (q >= 0 && !label[q] && blue[q] >= thr) { label[q] = next; stack.push(q); }
-      }
-    }
-    if (!best || comp.n > best.n) best = comp;
-  }
-  if (!best || best.n < gw * gh * 0.005) return null;   // too small to be the panel
-
-  // Corners: the extreme points along two pairs of directions. Diagonals
-  // (x+y, x-y) suit a panel that's roughly square-on; axes (x, y) suit one
-  // turned about 45 degrees. Keep whichever quadrilateral is larger.
-  const extremes = (f) => {
-    let lo = Infinity, hi = -Infinity, pl, ph;
-    for (let i = 0; i < best.pts.length; i += 2) {
-      const v = f(best.pts[i], best.pts[i + 1]);
-      if (v < lo) { lo = v; pl = [best.pts[i], best.pts[i + 1]]; }
-      if (v > hi) { hi = v; ph = [best.pts[i], best.pts[i + 1]]; }
-    }
-    return [pl, ph];
-  };
-  const area = (q) => Math.abs(q.reduce((s, p, i) => {
+  const area = (q) => Math.abs(q.reduce((acc, p, i) => {
     const r = q[(i + 1) % q.length];
-    return s + p[0] * r[1] - r[0] * p[1];
+    return acc + p[0] * r[1] - r[0] * p[1];
   }, 0)) / 2;
-  const [s0, s1] = extremes((x, y) => x + y), [d0, d1] = extremes((x, y) => x - y);
-  const diag = [s0, d1, s1, d0];                 // TL, TR, BR, BL in the frame
-  const [x0, x1] = extremes((x) => x), [y0, y1] = extremes((x, y) => y);
-  const axis = [y0, x1, y1, x0];                 // top, right, bottom, left
-  const quad = area(diag) >= area(axis) ? diag : axis;
-  // A real panel fills most of its quadrilateral (digits are small holes).
-  const fill = best.n / Math.max(1, area(quad));
-  if (fill < 0.6) return null;
-  // Grid cell centres -> frame fractions.
-  return {
-    quad: quad.map(([x, y]) => [((x + 0.5) * step) / img.width, ((y + 0.5) * step) / img.height]),
-    fill,
-  };
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const found = [];
+  for (const frac of [0.65, 0.45, 0.3]) {
+    const thr = Math.max(40, top * frac);
+    const label = new Int32Array(gw * gh);
+    let next = 0;
+    const stack = [];
+    for (let s0 = 0; s0 < gw * gh; s0++) {
+      if (label[s0] || blue[s0] < thr) continue;
+      next++;
+      const pts = [];
+      label[s0] = next;
+      stack.push(s0);
+      while (stack.length) {
+        const p = stack.pop();
+        const x = p % gw, y = (p - x) / gw;
+        pts.push(x, y);
+        for (const q of [x > 0 ? p - 1 : -1, x < gw - 1 ? p + 1 : -1, y > 0 ? p - gw : -1, y < gh - 1 ? p + gw : -1]) {
+          if (q >= 0 && !label[q] && blue[q] >= thr) { label[q] = next; stack.push(q); }
+        }
+      }
+      const n = pts.length / 2;
+      if (n < gw * gh * 0.003) continue;          // too small to read
+      // Corners: extreme points along the diagonals (suits a panel roughly
+      // square-on) or the axes (one turned ~45 degrees); keep the larger.
+      const extremes = (f) => {
+        let lo = Infinity, hi = -Infinity, pl, ph;
+        for (let i = 0; i < pts.length; i += 2) {
+          const v = f(pts[i], pts[i + 1]);
+          if (v < lo) { lo = v; pl = [pts[i], pts[i + 1]]; }
+          if (v > hi) { hi = v; ph = [pts[i], pts[i + 1]]; }
+        }
+        return [pl, ph];
+      };
+      const [a0, a1] = extremes((x, y) => x + y), [d0, d1] = extremes((x, y) => x - y);
+      const diag = [a0, d1, a1, d0];
+      const [x0, x1] = extremes((x) => x), [y0, y1] = extremes((x, y) => y);
+      const axis = [y0, x1, y1, x0];
+      const quad = area(diag) >= area(axis) ? diag : axis;
+      const fill = n / Math.max(1, area(quad));   // a panel fills its outline (digits are small holes)
+      const sideA = (dist(quad[0], quad[1]) + dist(quad[2], quad[3])) / 2;
+      const sideB = (dist(quad[1], quad[2]) + dist(quad[3], quad[0])) / 2;
+      const aspect = Math.max(sideA, sideB) / Math.max(1, Math.min(sideA, sideB));
+      if (fill < 0.6 || aspect < 2 || aspect > 5) continue;
+      const frameQuad = quad.map(([x, y]) => [((x + 0.5) * step) / img.width, ((y + 0.5) * step) / img.height]);
+      // The same region found at another cut-off: keep one.
+      const c = frameQuad.reduce((m, [x, y]) => [m[0] + x / 4, m[1] + y / 4], [0, 0]);
+      const twin = found.find((f) => dist(f.centre, c) < 0.03 && Math.abs(Math.log(f.n / n)) < 0.3);
+      if (twin) continue;
+      found.push({ quad: frameQuad, fill, aspect, n, centre: c });
+    }
+  }
+  const score = (f) => Math.abs(Math.log(f.aspect / want)) - 0.1 * Math.log(f.n);
+  return found.sort((p, q) => score(p) - score(q)).map(({ quad, fill, aspect }) => ({ quad, fill, aspect }));
 }
 
 /**
@@ -608,11 +623,13 @@ export const SCALE_LAYOUT = Object.freeze({
  */
 export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
   img = prepare(img);
-  const panel = findPanel(img);
-  if (!panel) return { ok: false, reason: "Can't see the lit blue display. Press TARE so it lights up, and get all of it in view." };
-  const P = panel.quad.map(([x, y]) => [x * img.width, y * img.height]);
+  const panels = findPanels(img).slice(0, 6);
+  if (!panels.length) return { ok: false, reason: "Can't see the lit blue display. Press TARE so it lights up, and get all of it in view." };
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   let best = null;
+  // Every candidate region is tried; the display is the one that reads.
+  for (const panel of panels) {
+  const P = panel.quad.map(([x, y]) => [x * img.width, y * img.height]);
   for (let k = 0; k < 4; k++) {
     const disp = [0, 1, 2, 3].map((j) => panel.quad[(k + j) % 4]);
     const dpx = [0, 1, 2, 3].map((j) => P[(k + j) % 4]);
@@ -622,6 +639,7 @@ export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
     const r = calibrate(img, start, expected, { starts: [[layout.digitWidth, layout.skew]] });
     const cand = { ...r, panel: disp };
     if (!best || (cand.ok && !best.ok) || (cand.ok === best.ok && cand.margin > best.margin)) best = cand;
+  }
   }
   if (!best) return { ok: false, reason: 'The blue area found is not display-shaped. Get the whole display in view.' };
   if (!best.ok) {

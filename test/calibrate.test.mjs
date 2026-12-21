@@ -122,3 +122,25 @@ test('auto set-up explains when there is no lit display in view', () => {
   assert.equal(r.ok, false);
   assert.match(r.reason, /blue display/);
 });
+
+// --- Recorded on a real phone (2026-12-21) --------------------------------
+
+function fixtureRGBA(name) {
+  const meta = JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url)));
+  const raw = readFileSync(new URL(`./fixtures/${name}.rgb`, import.meta.url));
+  const n = meta.width * meta.height, data = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) data.set([raw[3 * i], raw[3 * i + 1], raw[3 * i + 2], 255], 4 * i);
+  return { width: meta.width, height: meta.height, data, channels: 4 };
+}
+
+test('phone frame: finds the display although the bluer scale box fills the bottom', () => {
+  const r = autoCalibrate(fixtureRGBA('phone-boxinview-0.000'), '0.000');
+  assert.equal(r.ok, true, r.reason);
+  // The display is in the top third of this frame, the box in the bottom.
+  assert.ok(Math.max(...r.cal.quad.map(([, y]) => y)) < 0.35, JSON.stringify(r.cal.quad));
+  assert.deepEqual(r.cal.mix, [1, 1, 0], 'clipped blue left out');
+});
+
+test('phone frame: a display caught mid-change does not set up as 0.000', () => {
+  assert.equal(autoCalibrate(fixtureRGBA('phone-boxinview-changing'), '0.000').ok, false);
+});
