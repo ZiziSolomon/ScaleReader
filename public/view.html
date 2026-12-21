@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScaleReader</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="laptop">
+<header class="topbar">
+  <h1>ScaleReader</h1>
+  <div id="conn" class="pill">Not connected</div>
+</header>
+
+<main>
+  <section id="join" class="card join" hidden>
+    <h2>Connect to a phone</h2>
+    <p>Open <b id="phoneUrl"></b> on the phone that's pointing at the scale. It shows a six-letter code.</p>
+    <form id="joinForm" class="row">
+      <input id="codeInput" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" placeholder="ABC 234" aria-label="Code from the phone">
+      <button class="primary">Connect</button>
+    </form>
+    <p id="joinError" class="error" hidden></p>
+  </section>
+
+  <section id="live" class="live" hidden>
+    <div class="reading-box">
+      <div class="reading"><span id="value">—</span> <span id="unitShow" class="unit"></span></div>
+      <div class="reading-meta">
+        <span id="state" class="badge">waiting</span>
+        <span id="seen" class="seen"></span>
+      </div>
+      <div class="row">
+        <button id="logNow" type="button">Log this reading</button>
+        <label>Unit <input id="unit" value="g" size="4" maxlength="12"></label>
+      </div>
+    </div>
+    <figure class="crop">
+      <img id="crop" alt="What the phone's camera sees" hidden>
+      <figcaption>Phone's view (every 2 s) — check it matches.</figcaption>
+    </figure>
+  </section>
+
+  <section id="logSection" class="card" hidden>
+    <div class="log-head">
+      <h2>Log</h2>
+      <label><input id="autoLog" type="checkbox" checked> Log each new stable reading</label>
+      <label><input id="skipZero" type="checkbox" checked> Skip zero</label>
+      <span class="spacer"></span>
+      <button id="download" type="button">Download CSV</button>
+      <button id="clear" type="button" class="danger">Clear</button>
+    </div>
+    <table class="log">
+      <thead><tr><th>#</th><th>Time</th><th class="num">Reading</th><th>Unit</th><th></th></tr></thead>
+      <tbody id="logBody"></tbody>
+    </table>
+    <p id="logEmpty" class="hint">Nothing logged yet. Put something on the scale; once the reading settles it appears here.</p>
+  </section>
+</main>
+<script type="module" src="/laptop.js"></script>
+</body>
+</html>

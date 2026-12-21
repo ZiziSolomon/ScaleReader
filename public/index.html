@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14181f">
+<title>ScaleReader · phone</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="phone">
+<header class="pair">
+  <div class="pair-main">
+    <div class="label">On your laptop, open</div>
+    <div id="url" class="url">…</div>
+    <div class="label">and enter</div>
+    <div id="code" class="code" aria-live="polite">······</div>
+  </div>
+  <div id="viewers" class="pill">Laptop not connected</div>
+</header>
+
+<main>
+  <section id="intro" class="card">
+    <p>Point this phone's camera at the scale's display. Keep it still: lean it on something.</p>
+    <button id="start" class="primary">Start camera</button>
+    <p id="camError" class="error" hidden></p>
+  </section>
+
+  <section id="stage" class="stage" hidden>
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay" aria-label="Camera view with the reading box"></canvas>
+  </section>
+
+  <section id="readout" class="readout" hidden>
+    <span id="value" class="value">—</span>
+    <span id="state" class="badge">…</span>
+    <div id="reason" class="reason"></div>
+  </section>
+
+  <section id="setup" class="card" hidden>
+    <h2>Set up the box</h2>
+    <ol class="steps">
+      <li>Press <b>TARE</b> so the scale shows zero.</li>
+      <li>Drag the four corners onto the digits. <b>1</b> goes at the top-left of the first digit position and <b>2</b> at the top-right of the last, as the display reads (the phone can be sideways). Keep the box close to the digits.</li>
+      <li>Tap <b>Calibrate</b>.</li>
+    </ol>
+    <div class="row">
+      <label>Display shows <input id="expected" value="0.000" inputmode="decimal" size="7"></label>
+      <button id="calibrate" class="primary">Calibrate</button>
+    </div>
+    <p id="calStatus" class="status" aria-live="polite"></p>
+    <details>
+      <summary>More settings</summary>
+      <div class="row">
+        <label>Digit positions <input id="digits" type="number" min="2" max="8" value="4"></label>
+        <button id="rotate" type="button">Rotate corners 90°</button>
+      </div>
+      <div class="row">
+        <button id="resetBox" type="button">Reset box</button>
+        <button id="torch" type="button" hidden>Torch</button>
+      </div>
+      <p class="hint">Count every digit position the display has, including ones that are only lit for heavy items.</p>
+    </details>
+  </section>
+</main>
+<script type="module" src="/phone.js"></script>
+</body>
+</html>

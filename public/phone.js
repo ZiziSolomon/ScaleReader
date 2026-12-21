@@ -1,0 +1,389 @@
+// Phone page: camera -> recogniser -> relay. See architecture.md.
+import { DEFAULT_CAL, recognise, calibrate, prepare, StabilityTracker } from './recognise.js';
+
+const $ = (id) => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+// Off-screen canvas the frames are read from. Capped width keeps it quick.
+const work = document.createElement('canvas');
+const wctx = work.getContext('2d', { willReadFrequently: true });
+const MAX_WORK_WIDTH = 960;
+const FRAME_MS = 100;          // ~10 readings a second at most
+const CROP_EVERY_MS = 2000;    // picture of the display for the laptop
+const HEARTBEAT_MS = 1000;     // resend an unchanged reading this often
+
+// ---------- calibration (kept on this phone) ----------
+
+function loadCal() {
+  try {
+    const c = JSON.parse(localStorage.getItem('sr.cal'));
+    if (c && Array.isArray(c.quad) && c.quad.length === 4) return { ...DEFAULT_CAL, ...c };
+  } catch { /* fall through */ }
+  return { ...DEFAULT_CAL, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
+}
+let cal = loadCal();
+const saveCal = () => localStorage.setItem('sr.cal', JSON.stringify(cal));
+$('digits').value = cal.digits;
+$('expected').value = localStorage.getItem('sr.expected') || '0.000';
+showCalStatus(cal.calibrated ? 'Calibrated. Recalibrate if you move the phone.' : 'Not calibrated yet.', cal.calibrated ? 'good' : '');
+
+function showCalStatus(text, kind = '') {
+  const el = $('calStatus');
+  el.textContent = text;
+  el.className = `status ${kind}`;
+}
+
+// ---------- pairing ----------
+
+let room = null;
+
+async function ensureRoom() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('sr.room')); } catch { /* none */ }
+  const res = await fetch('/api/room', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(saved || {}),
+  });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || `Server said ${res.status}`);
+  room = body;
+  localStorage.setItem('sr.room', JSON.stringify({ code: room.code, token: room.token }));
+  $('code').textContent = `${room.code.slice(0, 3)} ${room.code.slice(3)}`;
+  $('url').textContent = `${location.host}/view`;
+  setViewers(room.viewers);
+}
+
+function setViewers(n) {
+  const el = $('viewers');
+  el.textContent = n ? `Laptop connected${n > 1 ? ` (${n})` : ''}` : 'Laptop not connected';
+  el.classList.toggle('good', !!n);
+}
+
+ensureRoom().catch((e) => { $('code').textContent = 'offline'; $('viewers').textContent = e.message; });
+
+// ---------- publishing ----------
+// One request in flight at a time; if readings arrive faster, only the newest
+// waits. Unchanged readings are re-sent once a second as a heartbeat, so the
+// laptop can tell the phone is still there.
+
+let inflight = false, pending = null, lastKey = '', lastSentAt = 0, lastCropAt = 0;
+
+function publish(msg) {
+  const now = performance.now();
+  const key = `${msg.state}|${msg.text}`;
+  const wantCrop = now - lastCropAt > CROP_EVERY_MS;
+  if (key === lastKey && now - lastSentAt < HEARTBEAT_MS && !wantCrop) return;
+  if (wantCrop) {
+    const crop = makeCrop();
+    if (crop) { msg.crop = crop; lastCropAt = now; }
+  }
+  lastKey = key;
+  lastSentAt = now;
+  pending = msg;
+  pump();
+}
+
+async function pump() {
+  if (inflight || !pending || !room) return;
+  const body = pending;
+  pending = null;
+  inflight = true;
+  try {
+    const res = await fetch(`/api/room/${room.code}/reading`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${room.token}` },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 404 || res.status === 403) {
+      // Server restarted or the room expired: get a fresh code.
+      localStorage.removeItem('sr.room');
+      await ensureRoom();
+    } else if (res.ok) {
+      setViewers((await res.json()).viewers);
+    }
+  } catch {
+    $('viewers').textContent = 'No connection';
+    $('viewers').classList.remove('good');
+  } finally {
+    inflight = false;
+    if (pending) pump();
+  }
+}
+
+// A small upright picture of the display, so the laptop can check by eye.
+const cropCanvas = document.createElement('canvas');
+function makeCrop() {
+  if (!video.videoWidth) return null;
+  const W = video.videoWidth, H = video.videoHeight;
+  const [tl, tr, br, bl] = cal.quad.map(([x, y]) => [x * W, y * H]);
+  const along = [(tr[0] - tl[0] + br[0] - bl[0]) / 2, (tr[1] - tl[1] + br[1] - bl[1]) / 2];
+  const across = [(bl[0] - tl[0] + br[0] - tr[0]) / 2, (bl[1] - tl[1] + br[1] - tr[1]) / 2];
+  const len = Math.hypot(...along), hgt = Math.hypot(...across);
+  if (len < 4 || hgt < 4) return null;
+  const angle = Math.atan2(along[1], along[0]);
+  const centre = [(tl[0] + tr[0] + br[0] + bl[0]) / 4, (tl[1] + tr[1] + br[1] + bl[1]) / 4];
+  // 25% margin round the box, then scale to at most 320 px wide.
+  const scale = Math.min(1, 320 / (len * 1.5));
+  cropCanvas.width = Math.round(len * 1.5 * scale);
+  cropCanvas.height = Math.round(hgt * 1.8 * scale);
+  const c = cropCanvas.getContext('2d');
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.translate(cropCanvas.width / 2, cropCanvas.height / 2);
+  c.scale(scale, scale);
+  c.rotate(-angle);
+  c.drawImage(video, -centre[0], -centre[1]);
+  return cropCanvas.toDataURL('image/jpeg', 0.6);
+}
+
+// ---------- camera ----------
+
+let track = null, wakeLock = null;
+
+$('start').addEventListener('click', async () => {
+  $('camError').hidden = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    track = stream.getVideoTracks()[0];
+    const caps = track.getCapabilities?.() || {};
+    $('torch').hidden = !caps.torch;
+    $('intro').hidden = true;
+    for (const id of ['stage', 'readout', 'setup']) $(id).hidden = false;
+    keepAwake();
+    requestAnimationFrame(sizeOverlay);
+    tick();
+  } catch (e) {
+    $('camError').hidden = false;
+    $('camError').textContent = e.name === 'NotAllowedError'
+      ? 'Camera permission was refused. Allow it in the browser settings and try again.'
+      : `Couldn't start the camera: ${e.message}`;
+  }
+});
+
+// The phone going to sleep would stop the camera, so ask it to stay awake.
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && track) keepAwake();
+});
+
+let torchOn = false;
+$('torch').addEventListener('click', async () => {
+  torchOn = !torchOn;
+  try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch { torchOn = false; }
+  $('torch').textContent = torchOn ? 'Torch off' : 'Torch';
+});
+
+// ---------- reading loop ----------
+
+const tracker = new StabilityTracker();
+let lastResult = null;
+
+function grabFrame() {
+  const s = Math.min(1, MAX_WORK_WIDTH / video.videoWidth);
+  const w = Math.round(video.videoWidth * s), h = Math.round(video.videoHeight * s);
+  if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
+  wctx.drawImage(video, 0, 0, w, h);
+  const id = wctx.getImageData(0, 0, w, h);
+  return prepare({ width: w, height: h, data: id.data, channels: 4 });
+}
+
+function tick() {
+  if (video.readyState >= 2 && video.videoWidth) {
+    const frame = grabFrame();
+    lastResult = recognise(frame, cal);
+    const st = tracker.update(lastResult, performance.now());
+    showReading(st);
+    draw();
+    publish({ state: st.state, text: st.text });
+  }
+  setTimeout(tick, FRAME_MS);
+}
+
+function showReading(st) {
+  $('value').textContent = st.text ?? '—';
+  const badge = $('state');
+  badge.textContent = { stable: 'Stable', changing: 'Settling…', unreadable: "Can't read" }[st.state];
+  badge.className = `badge ${st.state}`;
+  $('reason').textContent = st.state === 'unreadable' ? (st.reason || '') : '';
+}
+
+// ---------- overlay: what the recogniser sees, and the draggable box ----------
+
+function sizeOverlay() {
+  const r = video.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  overlay.width = Math.round(r.width * dpr);
+  overlay.height = Math.round(r.height * dpr);
+  draw();
+}
+window.addEventListener('resize', sizeOverlay);
+video.addEventListener('loadedmetadata', sizeOverlay);
+
+// Fractions of the frame <-> overlay pixels. The video is shown at its own
+// aspect ratio (CSS width 100%, height auto), so this is a plain scale.
+const toOverlay = ([fx, fy]) => [fx * overlay.width, fy * overlay.height];
+
+function draw() {
+  const W = overlay.width, H = overlay.height;
+  octx.clearRect(0, 0, W, H);
+  const dpr = window.devicePixelRatio || 1;
+
+  // Scan lines: red = segment seen as on, green = off, from the latest frame.
+  if (lastResult?.lines && work.width) {
+    const sx = W / work.width, sy = H / work.height;
+    octx.lineWidth = 2 * dpr;
+    for (const l of lastResult.lines) {
+      octx.strokeStyle = l.on ? 'rgba(255,70,70,0.95)' : 'rgba(80,230,120,0.8)';
+      const segs = l.bands ?? [[l.p0, l.p1]];
+      for (const [p0, p1] of segs) {
+        octx.beginPath();
+        octx.moveTo(p0[0] * sx, p0[1] * sy);
+        octx.lineTo(p1[0] * sx, p1[1] * sy);
+        octx.stroke();
+      }
+    }
+  }
+
+  // The box, with its top edge (corner 1 -> 2) marked so orientation is clear.
+  const q = cal.quad.map(toOverlay);
+  octx.lineWidth = 2 * dpr;
+  octx.strokeStyle = 'rgba(255,255,255,0.9)';
+  octx.setLineDash([6 * dpr, 4 * dpr]);
+  octx.beginPath();
+  q.forEach(([x, y], i) => (i ? octx.lineTo(x, y) : octx.moveTo(x, y)));
+  octx.closePath();
+  octx.stroke();
+  octx.setLineDash([]);
+  octx.strokeStyle = '#ffd34d';
+  octx.lineWidth = 4 * dpr;
+  octx.beginPath();
+  octx.moveTo(...q[0]);
+  octx.lineTo(...q[1]);
+  octx.stroke();
+
+  const rad = HANDLE_R * dpr;
+  octx.font = `bold ${14 * dpr}px system-ui, sans-serif`;
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+  q.forEach(([x, y], i) => {
+    octx.fillStyle = i < 2 ? 'rgba(255,211,77,0.9)' : 'rgba(255,255,255,0.85)';
+    octx.beginPath();
+    octx.arc(x, y, rad, 0, Math.PI * 2);
+    octx.fill();
+    octx.fillStyle = '#14181f';
+    octx.fillText(String(i + 1), x, y);
+  });
+}
+
+const HANDLE_R = 14;
+let drag = null;
+
+function pointerFraction(e) {
+  const r = overlay.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+}
+
+overlay.addEventListener('pointerdown', (e) => {
+  const [fx, fy] = pointerFraction(e);
+  const r = overlay.getBoundingClientRect();
+  // Nearest corner within a finger's reach, else drag the whole box if inside it.
+  let best = -1, bestD = Infinity;
+  cal.quad.forEach(([x, y], i) => {
+    const d = Math.hypot((x - fx) * r.width, (y - fy) * r.height);
+    if (d < bestD) { best = i; bestD = d; }
+  });
+  if (bestD < 36) drag = { corner: best };
+  else if (insideQuad([fx, fy], cal.quad)) drag = { corner: -1, from: [fx, fy], quad: cal.quad.map((p) => [...p]) };
+  else return;
+  overlay.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+overlay.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const [fx, fy] = pointerFraction(e).map((v) => Math.min(1, Math.max(0, v)));
+  if (drag.corner >= 0) cal.quad[drag.corner] = [fx, fy];
+  else {
+    const dx = fx - drag.from[0], dy = fy - drag.from[1];
+    cal.quad = drag.quad.map(([x, y]) => [x + dx, y + dy]);
+  }
+  draw();
+});
+
+const endDrag = () => {
+  if (!drag) return;
+  drag = null;
+  cal.calibrated = false;
+  saveCal();
+  tracker.reset();
+  showCalStatus('Box moved: tap Calibrate.', '');
+};
+overlay.addEventListener('pointerup', endDrag);
+overlay.addEventListener('pointercancel', endDrag);
+
+function insideQuad([x, y], quad) {
+  let inside = false;
+  for (let i = 0, j = quad.length - 1; i < quad.length; j = i++) {
+    const [xi, yi] = quad[i], [xj, yj] = quad[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// ---------- settings ----------
+
+$('calibrate').addEventListener('click', () => {
+  const expected = $('expected').value.trim();
+  localStorage.setItem('sr.expected', expected);
+  if (!video.videoWidth) return;
+  showCalStatus('Calibrating…', '');
+  $('calibrate').disabled = true;
+  // Let the "Calibrating…" text paint before the (blocking) search runs.
+  setTimeout(() => {
+    try {
+      const r = calibrate(grabFrame(), cal, expected);
+      if (r.ok) {
+        cal = { ...r.cal, calibrated: true };
+        saveCal();
+        tracker.reset();
+        showCalStatus(`Calibrated: reads ${r.result.text}. Slack ${(r.margin * 100).toFixed(0)}% (more is better).`, 'good');
+      } else {
+        const why = r.reason || r.result?.reason || (r.result?.text ? `it read ${r.result.text}` : 'no clear reading');
+        showCalStatus(`Couldn't calibrate (${why}). Check the scale shows ${expected}, drag the corners closer to the digits, and try again.`, 'bad');
+      }
+    } finally {
+      $('calibrate').disabled = false;
+    }
+  }, 30);
+});
+
+$('digits').addEventListener('change', () => {
+  const n = Math.round(Number($('digits').value));
+  if (n >= 2 && n <= 8) {
+    cal.digits = n;
+    cal.calibrated = false;
+    saveCal();
+    showCalStatus('Digit positions changed: tap Calibrate.', '');
+  }
+});
+
+// The corners are labelled in the display's orientation; if the phone is
+// sideways and the box was drawn the other way round, this turns the labels.
+$('rotate').addEventListener('click', () => {
+  cal.quad = [cal.quad[3], cal.quad[0], cal.quad[1], cal.quad[2]];
+  cal.calibrated = false;
+  saveCal();
+  showCalStatus('Corners rotated: tap Calibrate.', '');
+  draw();
+});
+
+$('resetBox').addEventListener('click', () => {
+  cal = { ...DEFAULT_CAL, digits: cal.digits, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
+  saveCal();
+  showCalStatus('Box reset: drag the corners onto the digits.', '');
+  draw();
+});

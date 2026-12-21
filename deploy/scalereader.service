@@ -1,0 +1,24 @@
+[Unit]
+Description=ScaleReader relay (phone camera -> laptop)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scalereader
+Group=scalereader
+WorkingDirectory=/opt/scalereader
+Environment=PORT=8004
+Environment=HOST=127.0.0.1
+ExecStart=/opt/node/bin/node server.mjs
+Restart=on-failure
+RestartSec=5
+# Small and stateless: cap memory so it can never crowd the shared 1 GB box.
+MemoryMax=96M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
