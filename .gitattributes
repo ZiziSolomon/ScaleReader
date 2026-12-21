@@ -1,3 +1,4 @@
+* text=auto eol=lf
 *.gray binary
 *.png binary
 *.jpg binary
