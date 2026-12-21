@@ -365,3 +365,17 @@ test('log settings: manual-only stops automatic entries; close readings merge in
   assert.equal((await viewerPost('settings', { steadyMs: 50 })).status, 400);
   s.close();
 });
+
+test('home-network mode: the laptop learns the phone address and which phones are sending', async () => {
+  assert.equal((await fetch(`${base}/api/local`)).status, 404, 'not offered on a normal server');
+  app.server.closeAllConnections();
+  await new Promise((r) => app.server.close(r));
+  await start({ localInfo: () => ({ phoneUrls: ['https://192.168.1.5:8443'] }) });
+  const a = await newRoom();
+  const b = await newRoom();
+  clock.t += 200_000;                                  // both quiet for over 2 minutes
+  await reading(b, { state: 'stable', text: '1.000' });
+  const info = await (await fetch(`${base}/api/local`)).json();
+  assert.deepEqual(info, { phoneUrls: ['https://192.168.1.5:8443'], phones: [b.code] });
+  assert.ok(a.code);
+});

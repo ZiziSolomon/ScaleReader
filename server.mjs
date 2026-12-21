@@ -8,6 +8,7 @@
 // A phone that still holds its code and token gets the same code back.
 
 import http from 'node:http';
+import https from 'node:https';
 import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { writeFile, rename, unlink } from 'node:fs/promises';
 import { shouldAutoLog } from './public/log.js';
@@ -27,6 +28,8 @@ const DEFAULTS = {
   maxRooms: 1000,
   roomTtlMs: 24 * 60 * 60 * 1000,   // kept 24 h after the phone's last message
   stateDir: null,                   // where rooms are saved; null = memory only
+  tls: null,                        // { key, cert }: serve HTTPS (phones need it for the camera)
+  localInfo: null,                  // () => ({ phoneUrls }): running on a home network (local.mjs)
   maxLogEntries: 5000,              // per code; the oldest go first
   logEditsPerSec: 5,                // per code, for add/delete/clear from pages
   maxBody: 64 * 1024,               // a reading plus a small JPEG crop
@@ -445,6 +448,14 @@ export function createApp(options = {}) {
       }
     }
     if (p === '/api/room' && req.method === 'POST') return createRoom(req, res);
+    // Home-network mode only: the address to open on the phone, and the phones
+    // sending now, so the laptop can offer them without typing a code.
+    if (p === '/api/local' && req.method === 'GET' && o.localInfo) {
+      const now = o.now();
+      const phones = [...rooms].filter(([, r]) => now - r.lastPhone < 120_000)
+        .sort((a, b) => b[1].lastPhone - a[1].lastPhone).map(([c]) => c);
+      return send(res, 200, { ...o.localInfo(), phones });
+    }
 
     const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame|log|log\/delete|log\/clear|log\/label|settings))?$/.exec(p);
     if (m) {
@@ -473,18 +484,19 @@ export function createApp(options = {}) {
     }
   }
 
-  const server = http.createServer((req, res) => {
+  const handler = (req, res) => {
     handle(req, res).catch((err) => {
       console.error(err);
       if (!res.headersSent) send(res, 500, { error: 'Server error' });
       else res.end();
     });
-  });
+  };
+  const server = o.tls ? https.createServer(o.tls, handler) : http.createServer(handler);
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
   server.on('close', () => clearInterval(sweeper));
 
-  return { server, rooms, sweep, closeRoom, version };
+  return { server, handler, rooms, sweep, closeRoom, version };
 }
 
 // Run directly: node server.mjs  (PORT and HOST from the environment)

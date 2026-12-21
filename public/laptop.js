@@ -19,8 +19,33 @@ $('joinForm').addEventListener('submit', (e) => {
 if (!code) {
   $('join').hidden = false;
   $('codeInput').focus();
+  showLocal();
 } else {
   connect();
+}
+
+// On the home-network version: the address for the phone, and any phone that's
+// sending now, as a button (so no code to type).
+async function showLocal() {
+  let info;
+  try {
+    const res = await fetch('/api/local');
+    if (!res.ok) return;
+    info = await res.json();
+  } catch { return; }
+  if (info.phoneUrls?.length) $('phoneUrl').textContent = info.phoneUrls.join(' or ');
+  $('phoneNote').hidden = false;
+  const box = $('phones');
+  box.replaceChildren();
+  for (const c of info.phones) {
+    const a = document.createElement('a');
+    a.className = 'button primary';
+    a.href = `/v/${c}`;
+    a.textContent = `Open phone ${c.slice(0, 3)} ${c.slice(3)}`;
+    box.append(a);
+  }
+  box.hidden = info.phones.length === 0;
+  if (!code) setTimeout(showLocal, 3000);   // a phone may start up after this page
 }
 
 function showJoinError(text) {

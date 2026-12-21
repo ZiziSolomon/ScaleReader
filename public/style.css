@@ -21,13 +21,13 @@ h2 { font-size: 1rem; margin: 0 0 0.5rem; }
 [hidden] { display: none !important; }
 
 button, input { font: inherit; }
-button {
+button, a.button {
   border: 1px solid var(--line); background: var(--card); color: var(--ink);
   border-radius: 8px; padding: 0.5rem 0.9rem; cursor: pointer; min-height: 2.5rem;
 }
-button:hover:not(:disabled) { border-color: var(--muted); }
+button:hover:not(:disabled), a.button:hover { border-color: var(--muted); }
 button:disabled { opacity: 0.45; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary, a.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 button.danger { color: var(--bad); }
 button.icon { min-height: 0; padding: 0.1rem 0.5rem; border-color: transparent; color: var(--muted); font-size: 1.1rem; }
 input { border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.6rem; background: #fff; }
@@ -108,3 +108,4 @@ input.label { width: 100%; min-width: 8rem; border: 1px solid transparent; backg
 input.label:hover, input.label:focus { border-color: var(--line); background: #fff; }
 .log-settings { margin-top: 0.4rem; font-size: 0.9rem; }
 .log-settings input[type=number] { width: 5rem; }
+a.button { display: inline-flex; align-items: center; text-decoration: none; }

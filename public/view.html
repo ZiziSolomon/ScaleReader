@@ -17,6 +17,8 @@
   <section id="join" class="card join" hidden>
     <h2>Connect to a phone</h2>
     <p>Open <b id="phoneUrl"></b> on the phone that's pointing at the scale. It shows a six-letter code.</p>
+    <p id="phoneNote" class="hint" hidden>The phone must be on the same wifi. Chrome will warn that the connection isn't private (the laptop's certificate is home-made): tap <i>Advanced</i>, then <i>Proceed</i>.</p>
+    <div id="phones" class="row" hidden></div>
     <form id="joinForm" class="row">
       <input id="codeInput" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="7" placeholder="ABC 234" aria-label="Code from the phone">
       <button class="primary">Connect</button>

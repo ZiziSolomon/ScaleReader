@@ -14,7 +14,7 @@ if (!S) { console.error('usage: node tools/e2e-chrome.mjs <workdir>'); process.e
 const BASE = process.env.BASE || 'http://127.0.0.1:8004';
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const chrome = spawn(CHROME, [
-  '--headless=new', '--remote-debugging-port=9333', `--user-data-dir=${S}/chrome-profile`,
+  '--headless=new', '--remote-debugging-port=9333', ...(BASE.startsWith('https://') ? ['--ignore-certificate-errors'] : []), `--user-data-dir=${S}/chrome-profile`,
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   `--use-file-for-fake-video-capture=${S}/cam.y4m`, '--window-size=480,1400', '--no-first-run', 'about:blank',
 ], { stdio: 'ignore' });
