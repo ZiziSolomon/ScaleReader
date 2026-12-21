@@ -58,13 +58,18 @@ export const DEFAULT_CAL = Object.freeze({
   // own orientation: [top-left of first digit, top-right of last digit,
   // bottom-right, bottom-left]. The phone can be at any angle to the display.
   quad: [[0.3, 0.4], [0.7, 0.4], [0.7, 0.6], [0.3, 0.6]],
-  digits: 4,          // digit positions, including ones that are often blank
+  digits: 4,          // digit positions inside the box (the ones you can see at zero)
+  hidden: 0,          // extra positions left of the box, blank at zero (e.g. the tens
+                      // digit): you can't drag a corner onto a digit you can't see
   digitWidth: 0.6,    // glyph width as a fraction of the digit pitch (rest is gap)
   skew: 0,            // italic lean: top shifted right by this many glyph widths
   threshold: 0.45,    // share of the strongest segment's dip a segment must reach
   minContrast: 20,    // the strongest dip must be at least this (0-255), or unreadable
   margin: 0.1,        // a segment this close to the threshold is "unclear"
 });
+
+/** Every digit position read: the boxed ones plus the hidden ones to their left. */
+export const positions = (c) => c.digits + (c.hidden ?? 0);
 
 const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
 
@@ -84,18 +89,22 @@ export function geometry(cal, w, h) {
   const pitch = 1 / (n - 1 + dw);
   const at = (i, gx, gy) => map(i * pitch + (gx + c.skew * (0.5 - gy)) * dw * pitch, gy);
 
+  // Position k counts from the leftmost hidden position; i is its place
+  // relative to the box (negative = left of it: the bilinear map extrapolates).
+  const hidden = c.hidden ?? 0, total = n + hidden;
   const lines = [];
-  for (let i = 0; i < n; i++) {
+  for (let k = 0; k < total; k++) {
+    const i = k - hidden;
     for (const [seg, [[x0, y0], [x1, y1], centre]] of Object.entries(SCANS)) {
-      lines.push({ kind: 'seg', digit: i, seg, p0: at(i, x0, y0), p1: at(i, x1, y1), centre });
+      lines.push({ kind: 'seg', digit: k, seg, p0: at(i, x0, y0), p1: at(i, x1, y1), centre });
     }
-    if (i < n - 1) {
+    if (k < total - 1) {
       // Decimal point: a small band across the gap after this digit, around the
       // baseline (three parallel lines, read as one), because where the dot
       // sits vertically varies between displays.
       const gapEnd = 1 / dw;   // where the next glyph starts, in glyph widths
       lines.push({
-        kind: 'dp', digit: i,
+        kind: 'dp', digit: k,
         bands: [0.86, 0.95, 1.04].map((gy) => [at(i, 1.04, gy), at(i, gapEnd - 0.04, gy)]),
       });
     }
@@ -203,7 +212,7 @@ function measure(img, cal) {
 export function recognise(img, cal) {
   const m = measure(img, cal);
   const { lines, cal: c } = m;
-  if (!m.inside) return fail('Box is partly outside the picture', lines);
+  if (!m.inside) return fail('Reading area is partly outside the picture (hidden digit positions count too)', lines);
   const { brightness, contrast } = m;
   if (contrast < c.minContrast) return fail('Not enough contrast', lines, brightness, contrast);
 
@@ -213,7 +222,7 @@ export function recognise(img, cal) {
     return fail(`Digit ${unclear.digit + 1} ${what} is unclear`, lines, brightness, contrast);
   }
 
-  const n = c.digits;
+  const n = positions(c);
   const digits = [];
   for (let i = 0; i < n; i++) {
     let mask = 0;
@@ -255,10 +264,15 @@ function fail(reason, lines, brightness = null, contrast = null, digits = null) 
  * least minFrames frames. The scale's backlight relights when the weight
  * changes, so a sudden *rise* in brightness also restarts the clock.
  * A couple of unreadable frames (a reflection, a hand) don't break stability.
+ *
+ * Backlight timing out: the scale relights whenever the number changes, so if
+ * a stable reading turns unreadable *because the display went dim*, the number
+ * can't have changed. We keep reporting it (held: true) until the light comes
+ * back or the frame is readable again.
  */
 export class StabilityTracker {
-  constructor({ holdMs = 800, minFrames = 3, brightJump = 0.15, maxDropouts = 2 } = {}) {
-    Object.assign(this, { holdMs, minFrames, brightJump, maxDropouts });
+  constructor({ holdMs = 800, minFrames = 3, brightJump = 0.15, maxDropouts = 2, dimDrop = 0.2 } = {}) {
+    Object.assign(this, { holdMs, minFrames, brightJump, maxDropouts, dimDrop });
     this.reset();
   }
 
@@ -274,15 +288,20 @@ export class StabilityTracker {
     if (res.brightness != null) this.prevBright = res.brightness;
 
     if (!res.ok) {
-      if (this.cand && ++this.dropouts <= this.maxDropouts) return this.report(t);
+      const c = this.cand;
+      const dimmed = c && c.bright != null && res.brightness != null && res.brightness < c.bright * (1 - this.dimDrop);
+      if (dimmed && this.report(t).state === 'stable') return { ...this.report(t), held: true };
+      if (c && ++this.dropouts <= this.maxDropouts) return this.report(t);
       this.cand = null;
       return { state: 'unreadable', text: null, value: null, reason: res.reason };
     }
     this.dropouts = 0;
     if (!this.cand || this.cand.text !== res.text || jumped) {
-      this.cand = { text: res.text, value: res.value, since: t, frames: 0 };
+      this.cand = { text: res.text, value: res.value, since: t, frames: 0, bright: null };
     }
     this.cand.frames++;
+    // Brightest frame of this reading: the "backlight on" level to compare with.
+    if (res.brightness != null) this.cand.bright = Math.max(this.cand.bright ?? 0, res.brightness);
     return this.report(t);
   }
 
@@ -328,7 +347,7 @@ const GOOD_ENOUGH = 0.3;  // calibration objective at which every line is comfor
 export function calibrate(img, cal, expected) {
   img = prepare(img);
   const start = { ...DEFAULT_CAL, ...cal, quad: cal.quad.map((p) => [...p]) };
-  const want = expectedMasks(expected, start.digits);
+  const want = expectedMasks(expected, positions(start));
   if (!want) return { ok: false, cal: start, margin: -Infinity, result: null, reason: 'That reading has more digits than the box' };
 
   // Worst line's margin (signed: negative = on the wrong side), plus a little of

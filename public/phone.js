@@ -18,11 +18,14 @@ function loadCal() {
     const c = JSON.parse(localStorage.getItem('sr.cal'));
     if (c && Array.isArray(c.quad) && c.quad.length === 4) return { ...DEFAULT_CAL, ...c };
   } catch { /* fall through */ }
-  return { ...DEFAULT_CAL, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
+  // hidden: 1 suits the scale this was built for (4 digits at zero, a tens
+  // digit appears from 10 g); changeable under More settings.
+  return { ...DEFAULT_CAL, hidden: 1, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
 }
 let cal = loadCal();
 const saveCal = () => localStorage.setItem('sr.cal', JSON.stringify(cal));
 $('digits').value = cal.digits;
+$('hidden').value = cal.hidden ?? 0;
 $('expected').value = localStorage.getItem('sr.expected') || '0.000';
 showCalStatus(cal.calibrated ? 'Calibrated. Recalibrate if you move the phone.' : 'Not calibrated yet.', cal.calibrated ? 'good' : '');
 
@@ -206,7 +209,7 @@ function tick() {
 function showReading(st) {
   $('value').textContent = st.text ?? '—';
   const badge = $('state');
-  badge.textContent = { stable: 'Stable', changing: 'Settling…', unreadable: "Can't read" }[st.state];
+  badge.textContent = st.held ? 'Stable (display dimmed)' : { stable: 'Stable', changing: 'Settling…', unreadable: "Can't read" }[st.state];
   badge.className = `badge ${st.state}`;
   $('reason').textContent = st.state === 'unreadable' ? (st.reason || '') : '';
 }
@@ -371,6 +374,16 @@ $('digits').addEventListener('change', () => {
   }
 });
 
+$('hidden').addEventListener('change', () => {
+  const n = Math.round(Number($('hidden').value));
+  if (n >= 0 && n <= 3) {
+    cal.hidden = n;
+    cal.calibrated = false;
+    saveCal();
+    showCalStatus('Hidden positions changed: tap Calibrate.', '');
+  }
+});
+
 // The corners are labelled in the display's orientation; if the phone is
 // sideways and the box was drawn the other way round, this turns the labels.
 $('rotate').addEventListener('click', () => {
@@ -382,7 +395,7 @@ $('rotate').addEventListener('click', () => {
 });
 
 $('resetBox').addEventListener('click', () => {
-  cal = { ...DEFAULT_CAL, digits: cal.digits, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
+  cal = { ...DEFAULT_CAL, digits: cal.digits, hidden: cal.hidden, quad: DEFAULT_CAL.quad.map((p) => [...p]), calibrated: false };
   saveCal();
   showCalStatus('Box reset: drag the corners onto the digits.', '');
   draw();

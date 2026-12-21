@@ -152,3 +152,35 @@ test('a couple of unreadable frames are tolerated, more are not', () => {
   assert.equal(third.text, null);
   assert.equal(s.update(ok('2.5'), 1300).state, 'changing');
 });
+
+test('backlight dimming after a stable reading holds the reading', () => {
+  const s = new StabilityTracker();
+  s.update(ok('4.210', 200), 0); s.update(ok('4.210', 200), 500);
+  assert.equal(s.update(ok('4.210', 200), 900).state, 'stable');
+  const dimBad = { ...bad, brightness: 90 };
+  for (let t = 1000; t < 3000; t += 100) {
+    const r = s.update(dimBad, t);
+    assert.equal(r.state, 'stable');
+    assert.equal(r.text, '4.210');
+    assert.equal(r.held, true);
+  }
+  // Light comes back with a new weight: changing, then the new value.
+  assert.equal(s.update(ok('5.000', 210), 3100).state, 'changing');
+});
+
+test('unreadable without dimming is not held', () => {
+  const s = new StabilityTracker({ maxDropouts: 2 });
+  s.update(ok('4.210', 200), 0); s.update(ok('4.210', 200), 500); s.update(ok('4.210', 200), 900);
+  s.update(bad, 1000); s.update(bad, 1100);
+  assert.equal(s.update(bad, 1200).state, 'unreadable');
+});
+
+test('a hidden tens position left of the box is read', () => {
+  // Five positions drawn; the box covers only the right four.
+  const QUAD5 = [[0.1, 0.25], [0.9, 0.25], [0.9, 0.75], [0.1, 0.75]];
+  const dw = 0.7, pitch = 0.8 / (5 - 1 + dw);           // in frame fractions
+  const boxed = [[0.1 + pitch, 0.25], [0.9, 0.25], [0.9, 0.75], [0.1 + pitch, 0.75]];
+  const c = cal({ quad: boxed, digits: 4, hidden: 1 });
+  assert.equal(read(render('12.345', { quad: QUAD5 }), c).text, '12.345');
+  assert.equal(read(render('0.000', { quad: QUAD5 }), c).text, '0.000');
+});

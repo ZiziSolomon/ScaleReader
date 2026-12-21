@@ -27,6 +27,19 @@ test('a box calibrated on zero then reads other numbers correctly', () => {
   }
 });
 
+test('calibrating with a hidden tens position, then reading tens of grams', () => {
+  // Display has 5 positions; at zero only the right four are lit, so the box
+  // goes round those and the fifth is hidden on the left.
+  const look5 = { ...LOOK, digits: 5, quad: [[0.04, 0.22], [0.86, 0.27], [0.88, 0.74], [0.02, 0.78]] };
+  const pitch = 0.82 / (5 - 1 + 0.55);
+  const rough = [[0.06 + pitch, 0.2], [0.89, 0.24], [0.85, 0.77], [0.04 + pitch, 0.8]];
+  const r = calibrate(render('0.000', look5), { quad: rough, digits: 4, hidden: 1 }, '0.000');
+  assert.equal(r.ok, true, r.result?.reason);
+  for (const text of ['12.345', '30.008', '9.876']) {
+    assert.equal(recognise(render(text, look5), r.cal).text, text);
+  }
+});
+
 test('calibrating against the wrong expected reading fails', () => {
   const r = calibrate(render('0.000', LOOK), { quad: ROUGH, digits: 4 }, '1.000');
   assert.equal(r.ok, false);

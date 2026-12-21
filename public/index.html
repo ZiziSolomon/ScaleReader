@@ -51,14 +51,15 @@
     <details>
       <summary>More settings</summary>
       <div class="row">
-        <label>Digit positions <input id="digits" type="number" min="2" max="8" value="4"></label>
-        <button id="rotate" type="button">Rotate corners 90°</button>
+        <label>Digits in the box <input id="digits" type="number" min="2" max="8" value="4"></label>
+        <label>Hidden on the left <input id="hidden" type="number" min="0" max="3" value="1"></label>
       </div>
       <div class="row">
+        <button id="rotate" type="button">Rotate corners 90°</button>
         <button id="resetBox" type="button">Reset box</button>
         <button id="torch" type="button" hidden>Torch</button>
       </div>
-      <p class="hint">Count every digit position the display has, including ones that are only lit for heavy items.</p>
+      <p class="hint">Box the digits you can see at zero. "Hidden on the left" counts positions that only light up for heavier things (like the tens digit); keep some space for them in the picture.</p>
     </details>
   </section>
 </main>

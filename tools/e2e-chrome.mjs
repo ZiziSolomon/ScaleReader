@@ -48,7 +48,7 @@ try {
   const phone = await open(BASE + '/');
   // Rough box placed by eye on the photo (display orientation: digit 1 at the bottom).
   const rough = [[530, 765], [530, 418], [662, 418], [662, 765]].map(([x, y]) => [x / 1600, y / 1200]);
-  await ev(phone, `localStorage.setItem('sr.cal', JSON.stringify({ quad: ${JSON.stringify(rough)}, digits: 4 })); location.reload(); 1`);
+  await ev(phone, `localStorage.setItem('sr.cal', JSON.stringify({ quad: ${JSON.stringify(rough)}, digits: 4, hidden: 1 })); location.reload(); 1`);
   await sleep(1500);
   await ev(phone, `document.getElementById('start').click(); 1`);
   await sleep(2500);
