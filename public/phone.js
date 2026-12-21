@@ -121,7 +121,10 @@ async function pump() {
       localStorage.removeItem('sr.room');
       await ensureRoom();
     } else if (res.ok) {
-      setViewers((await res.json()).viewers);
+      const r = await res.json();
+      setViewers(r.viewers);
+      // How long counts as steady is set from the laptop, for the whole code.
+      if (Number.isFinite(r.steadyMs)) tracker.holdMs = r.steadyMs;
     }
   } catch {
     $('viewers').textContent = 'No connection';

@@ -76,7 +76,7 @@ test('only the phone holding the token can publish', async () => {
   assert.equal((await post(`/api/room/${room.code}/reading`, body, { authorization: 'Bearer nope' })).status, 403);
   const ok = await reading(room, body);
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { viewers: 0 });
+  assert.deepEqual(await ok.json(), { viewers: 0, steadyMs: 800 });
 });
 
 test('readings are validated', async () => {
@@ -93,7 +93,7 @@ test('a laptop receives readings live, and the phone learns it is watched', asyn
   const room = await newRoom();
   const sse = await listen(room.code);
   const res = await reading(room, { state: 'changing', text: '0.512' });
-  assert.deepEqual(await res.json(), { viewers: 1 });
+  assert.deepEqual(await res.json(), { viewers: 1, steadyMs: 800 });
   const got = await sse.next('reading');
   assert.equal(got.text, '0.512');
   assert.equal(got.value, 0.512);
@@ -339,11 +339,11 @@ test('log settings: manual-only stops automatic entries; close readings merge in
   const viewerPost = (path, body) => { clock.t += 500; return post(`/api/room/${room.code}/${path}`, body); };
   const s = await listen(room.code);
   await s.next('log');
-  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: null });
+  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: null, steadyMs: 800 });
   const weigh = async (text) => { await reading(room, { state: 'changing', text: null }); clock.t += 100; await reading(room, { state: 'stable', text }); clock.t += 100; };
 
   assert.equal((await viewerPost('settings', { mergeWithin: 0.002 })).status, 200);
-  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: 0.002 });
+  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: 0.002, steadyMs: 800 });
   await weigh('1.250');
   await weigh('1.251');
   await weigh('1.252');          // within 0.002 of the last row each time: one row
@@ -359,5 +359,9 @@ test('log settings: manual-only stops automatic entries; close readings merge in
   assert.deepEqual((await last()).map((e) => [e.text, !!e.manual]), [['1.252', false], ['1.260', false], ['2.000', true]]);
   assert.equal((await viewerPost('settings', { mergeWithin: -1 })).status, 400);
   assert.equal((await viewerPost('settings', { manualOnly: 'yes' })).status, 400);
+  // How long counts as steady: shared, and handed to the phone with each reply.
+  assert.equal((await viewerPost('settings', { steadyMs: 2500 })).status, 200);
+  assert.equal((await (await reading(room, { state: 'changing', text: null })).json()).steadyMs, 2500);
+  assert.equal((await viewerPost('settings', { steadyMs: 50 })).status, 400);
   s.close();
 });

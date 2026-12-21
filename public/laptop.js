@@ -165,6 +165,7 @@ function showSettings(st) {
   $('manualOnly').checked = st.manualOnly;
   $('mergeOn').checked = st.mergeWithin != null;
   if (st.mergeWithin != null && document.activeElement !== $('mergeWithin')) $('mergeWithin').value = st.mergeWithin;
+  if (document.activeElement !== $('steadySec')) $('steadySec').value = st.steadyMs / 1000;
   $('logNow').textContent = st.manualOnly ? 'Log this reading (Enter)' : 'Log this reading';
 }
 $('manualOnly').addEventListener('change', () => logRequest('settings', { manualOnly: $('manualOnly').checked }));
@@ -174,6 +175,10 @@ const sendMerge = () => {
   logRequest('settings', { mergeWithin: $('mergeOn').checked ? v : null });
 };
 $('mergeOn').addEventListener('change', sendMerge);
+$('steadySec').addEventListener('change', () => {
+  const ms = Math.round(Number($('steadySec').value) * 1000);
+  if (ms >= 200 && ms <= 10000) logRequest('settings', { steadyMs: ms });
+});
 $('mergeWithin').addEventListener('change', sendMerge);
 
 // What's shown (and downloaded): optionally without zeros, which are mostly

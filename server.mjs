@@ -148,8 +148,10 @@ export function createApp(options = {}) {
   // Per-code log settings (anyone with the code can change them):
   //   manualOnly: no automatic logging, only "Log this reading" / Enter;
   //   mergeWithin: grams, or null; a new stable reading within this of the
-  //     previous automatic entry replaces it (drift settles into one row).
-  const DEFAULT_SETTINGS = { manualOnly: false, mergeWithin: null };
+  //     previous automatic entry replaces it (drift settles into one row);
+  //   steadyMs: how long a reading must hold to count as stable. The phone
+  //     decides stability, so it gets this in every reading's reply.
+  const DEFAULT_SETTINGS = { manualOnly: false, mergeWithin: null, steadyMs: 800 };
   function newRoomState({ token, lastPhone, log = [], lastAuto = null, nextId = 1, settings = DEFAULT_SETTINGS }) {
     return {
       token, lastPhone, log, lastAuto, nextId, settings: { ...DEFAULT_SETTINGS, ...settings },
@@ -231,6 +233,11 @@ export function createApp(options = {}) {
         const v = body.mergeWithin;
         if (!(v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1000))) return send(res, 400, { error: 'Bad setting' });
         next.mergeWithin = v;
+      }
+      if ('steadyMs' in body) {
+        const v = body.steadyMs;
+        if (!(Number.isInteger(v) && v >= 200 && v <= 10000)) return send(res, 400, { error: 'Bad setting' });
+        next.steadyMs = v;
       }
       room.settings = next;
       broadcast(room, 'settings', room.settings);
@@ -332,7 +339,7 @@ export function createApp(options = {}) {
       room.crop = { crop, at: now };
       broadcast(room, 'crop', { crop, age: 0 });
     }
-    send(res, 200, { viewers: room.viewers.size });
+    send(res, 200, { viewers: room.viewers.size, steadyMs: room.settings.steadyMs });
   }
 
   // --- test recordings ---

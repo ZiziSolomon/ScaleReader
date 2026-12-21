@@ -84,6 +84,11 @@ try {
   await ev(laptop, `document.activeElement?.blur(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); 1`);
   await sleep(800);
   console.log('manual-only:', await ev(laptop, `manualOnly.checked`), '| Enter logged:', (await ev(laptop, `logBody.children.length`)) - before, 'row | button says:', await ev(laptop, `logNow.textContent`));
+  await ev(laptop, `steadySec.value = '1.5'; steadySec.dispatchEvent(new Event('change')); 1`);
+  await sleep(1500);
+  await ev(laptop, `location.reload(); 1`);
+  await sleep(2500);
+  console.log('steady after (s), after reload:', await ev(laptop, `steadySec.value`));
 
   // Recording (only if the server has RECORD_DIR).
   if (await ev(phone, `!recBox.hidden`)) {
