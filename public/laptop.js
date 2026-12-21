@@ -7,16 +7,18 @@ const code = (location.pathname.match(/^\/v\/([A-Za-z0-9]{6})$/) || [])[1]?.toUp
 
 // ---------- joining ----------
 
+// The code box is shown on /view, and again on /v/CODE when that code fails:
+// it must work in both places (it used to do nothing on /v/CODE).
+$('phoneUrl').textContent = location.host;
+$('joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const c = $('codeInput').value.replace(/[\s-]/g, '').toUpperCase();
+  if (/^[A-Z0-9]{6}$/.test(c)) location.href = `/v/${c}`;
+  else showJoinError('The code is six letters and numbers, like ABC 234.');
+});
 if (!code) {
   $('join').hidden = false;
-  $('phoneUrl').textContent = location.host;
   $('codeInput').focus();
-  $('joinForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const c = $('codeInput').value.replace(/[\s-]/g, '').toUpperCase();
-    if (/^[A-Z0-9]{6}$/.test(c)) location.href = `/v/${c}`;
-    else showJoinError('The code is six letters and numbers, like ABC 234.');
-  });
 } else {
   connect();
 }
@@ -42,7 +44,7 @@ async function connect() {
   }
   if (res.status === 404) {
     setConn('Code not found', 'bad');
-    showJoinError(`No phone is using the code ${code.slice(0, 3)} ${code.slice(3)}. Check the code on the phone (it changes if the phone was idle for two hours).`);
+    showJoinError(`No phone is using the code ${code.slice(0, 3)} ${code.slice(3)}. Check the code on the phone (the phone keeps one code all day, unless New code was tapped).`);
     $('live').hidden = true;
     return;
   }

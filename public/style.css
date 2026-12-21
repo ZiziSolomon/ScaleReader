@@ -101,3 +101,5 @@ table.log th, table.log td { text-align: left; padding: 0.4rem 0.5rem; border-bo
 table.log th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
 table.log .num { text-align: right; font-family: ui-monospace, "Cascadia Mono", Menlo, monospace; }
 table.log td:last-child { width: 1%; text-align: right; }
+.linkish { background: none; border: 1px solid rgba(255,255,255,0.35); color: inherit; border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.8rem; margin-top: 0.3rem; cursor: pointer; }
+.rec-on { color: #b3261e; font-weight: 600; }

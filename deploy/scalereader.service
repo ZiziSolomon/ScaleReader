@@ -10,10 +10,15 @@ Group=scalereader
 WorkingDirectory=/opt/scalereader
 Environment=PORT=8004
 Environment=HOST=127.0.0.1
+# Test recordings (frames the phone uploads on request): capped at 300 MB,
+# deleted after 7 days. systemd creates this, owned by the service user.
+StateDirectory=scalereader
+StateDirectoryMode=0750
+Environment=RECORD_DIR=/var/lib/scalereader/recordings
 ExecStart=/opt/node/current/bin/node server.mjs
 Restart=on-failure
 RestartSec=5
-# Small and stateless: cap memory so it can never crowd the shared 1 GB box.
+# Small: cap memory so it can never crowd the shared 1 GB box.
 MemoryMax=96M
 NoNewPrivileges=true
 ProtectSystem=strict

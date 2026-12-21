@@ -2,11 +2,13 @@
 //
 // The phone POSTs small JSON readings; laptops listen with Server-Sent Events
 // (SSE), a one-way server->browser stream built into every browser. No npm
-// dependencies. Rooms live in memory only: nothing is written to disk, and a
-// restart simply makes phones ask for a new code.
+// dependencies. Rooms live in memory only: nothing is written to disk. After a
+// restart (or 2 h idle) a phone that still holds its code and token gets the
+// same code back, so a laptop's bookmarked /v/CODE keeps working.
 
 import http from 'node:http';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -15,6 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // No 0/O, 1/I/L: codes get read off a phone and typed on a laptop.
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_RE = /^[A-HJKMNP-Z2-9]{6}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;   // 24 random bytes, base64url
 const STATES = new Set(['stable', 'changing', 'unreadable']);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
@@ -26,6 +29,15 @@ const DEFAULTS = {
   maxViewers: 5,
   roomsPerIpPerHour: 30,
   heartbeatMs: 20000,               // SSE comment so proxies don't close idle streams
+  // Test recordings: full camera frames the phone uploads on request, so
+  // recognition can be tuned on real frames. Off unless recordDir is set.
+  // Only readable on the server's disk (no download route).
+  recordDir: null,
+  maxFrameBody: 3 * 1024 * 1024,    // one JPEG frame as a data URL, plus notes
+  framesPerRoom: 60,
+  frameGapMs: 1500,
+  recordCapBytes: 300 * 1024 * 1024,
+  recordKeepMs: 7 * 24 * 60 * 60 * 1000,
   now: () => Date.now(),
 };
 
@@ -75,20 +87,20 @@ export function createApp(options = {}) {
     return direct;
   }
 
-  function readJson(req, res) {
+  function readJson(req, res, limit = o.maxBody) {
     return new Promise((resolve) => {
       let size = 0;
       const chunks = [];
       req.on('data', (c) => {
         size += c.length;
-        if (size > o.maxBody) {
+        if (size > limit) {
           send(res, 413, { error: 'Too large' });
           req.destroy();
           resolve(undefined);
         } else chunks.push(c);
       });
       req.on('end', () => {
-        if (size > o.maxBody) return;
+        if (size > limit) return;
         try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch {
           send(res, 400, { error: 'Bad JSON' });
           resolve(undefined);
@@ -119,10 +131,11 @@ export function createApp(options = {}) {
     if (body === undefined) return;
     const now = o.now();
     // Resume: a phone that reloads keeps its code if it still holds the token.
-    if (typeof body.code === 'string' && rooms.has(body.code) && tokenMatches(rooms.get(body.code), `Bearer ${body.token}`)) {
+    const offered = typeof body.code === 'string' && CODE_RE.test(body.code) && typeof body.token === 'string' && TOKEN_RE.test(body.token);
+    if (offered && rooms.has(body.code) && tokenMatches(rooms.get(body.code), `Bearer ${body.token}`)) {
       const room = rooms.get(body.code);
       room.lastPhone = now;
-      return send(res, 200, { code: body.code, token: room.token, viewers: room.viewers.size });
+      return send(res, 200, { code: body.code, token: room.token, viewers: room.viewers.size, record: !!o.recordDir });
     }
     const ip = clientIp(req);
     const recent = (ipLog.get(ip) || []).filter((t) => now - t < 3600_000);
@@ -130,10 +143,14 @@ export function createApp(options = {}) {
     if (rooms.size >= o.maxRooms) return send(res, 503, { error: 'Server is full; try again later' });
     recent.push(now);
     ipLog.set(ip, recent);
-    const code = newCode();
-    const token = randomBytes(24).toString('base64url');
+    // Restore: the server forgot the room (restart, or expired) but the phone
+    // still has it, and no one else has taken the code since. Same code, same
+    // token. It counts as a new room for the limits above.
+    const restore = offered && !rooms.has(body.code);
+    const code = restore ? body.code : newCode();
+    const token = restore ? body.token : randomBytes(24).toString('base64url');
     rooms.set(code, { token, viewers: new Set(), last: null, crop: null, lastPhone: now, bucket: o.ratePerSec, bucketAt: now });
-    send(res, 201, { code, token, viewers: 0 });
+    send(res, 201, { code, token, viewers: 0, record: !!o.recordDir });
   }
 
   async function postReading(req, res, code) {
@@ -164,6 +181,64 @@ export function createApp(options = {}) {
       broadcast(room, 'crop', { crop, age: 0 });
     }
     send(res, 200, { viewers: room.viewers.size });
+  }
+
+  // --- test recordings ---
+  let recordBytes = 0;
+  function recordUsage() {
+    recordBytes = 0;
+    if (!o.recordDir) return;
+    mkdirSync(o.recordDir, { recursive: true });
+    const now = o.now();
+    for (const d of readdirSync(o.recordDir)) {
+      const dir = path.join(o.recordDir, d);
+      if (now - statSync(dir).mtimeMs > o.recordKeepMs) { rmSync(dir, { recursive: true, force: true }); continue; }
+      for (const f of readdirSync(dir)) recordBytes += statSync(path.join(dir, f)).size;
+    }
+  }
+  recordUsage();
+
+  async function postFrame(req, res, code) {
+    if (!o.recordDir) return send(res, 404, { error: 'Recording is off on this server' });
+    const room = rooms.get(code);
+    if (!room) return send(res, 404, { error: 'No such code' });
+    if (!tokenMatches(room, req.headers.authorization)) return send(res, 403, { error: 'Not your room' });
+    const now = o.now();
+    room.frames ??= 0;
+    if (room.frames >= o.framesPerRoom) return send(res, 429, { error: 'That is enough frames for this code' });
+    if (now - (room.lastFrame ?? 0) < o.frameGapMs) return send(res, 429, { error: 'Slow down' });
+    if (recordBytes >= o.recordCapBytes) return send(res, 507, { error: 'Recording space is full' });
+    room.lastFrame = now;
+
+    const body = await readJson(req, res, o.maxFrameBody);
+    if (body === undefined) return;
+    const m = typeof body.jpeg === 'string' && /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(body.jpeg);
+    const jpeg = m && Buffer.from(m[1], 'base64');
+    if (!jpeg || jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return send(res, 400, { error: 'Bad frame' });
+    // Notes are kept as plain data; only short, known-shape values.
+    const read = body.read ?? {};
+    const notes = {
+      at: new Date(now).toISOString(),
+      label: typeof body.label === 'string' && /^[-0-9. ]{0,20}$/.test(body.label) ? body.label.trim() : '',
+      read: {
+        state: STATES.has(read.state) ? read.state : null,
+        text: typeof read.text === 'string' && /^-?[0-9.]{1,12}$/.test(read.text) ? read.text : null,
+        reason: typeof read.reason === 'string' ? read.reason.slice(0, 200) : null,
+      },
+      cal: body.cal && typeof body.cal === 'object' ? body.cal : null,
+      workWidth: Number.isFinite(body.workWidth) ? body.workWidth : null,
+    };
+    const notesJson = JSON.stringify(notes, null, 1);
+    if (notesJson.length > 20000) return send(res, 400, { error: 'Notes too long' });
+    const day = new Date(now).toISOString().slice(0, 10);
+    const dir = path.join(o.recordDir, `${day}_${code}`);
+    mkdirSync(dir, { recursive: true });
+    room.frames += 1;
+    const n = String(room.frames).padStart(3, '0') + '-' + now;
+    await writeFile(path.join(dir, `${n}.jpg`), jpeg, { mode: 0o640 });
+    await writeFile(path.join(dir, `${n}.json`), notesJson, { mode: 0o640 });
+    recordBytes += jpeg.length + notesJson.length;
+    send(res, 200, { saved: room.frames, left: o.framesPerRoom - room.frames });
   }
 
   function events(req, res, code) {
@@ -205,7 +280,7 @@ export function createApp(options = {}) {
     }
     if (p === '/api/room' && req.method === 'POST') return createRoom(req, res);
 
-    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events))?$/.exec(p);
+    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame))?$/.exec(p);
     if (m) {
       const code = m[1].toUpperCase();
       if (!CODE_RE.test(code)) return send(res, 404, { error: 'No such code' });
@@ -215,12 +290,15 @@ export function createApp(options = {}) {
       }
       if (m[2] === 'reading' && req.method === 'POST') return postReading(req, res, code);
       if (m[2] === 'events' && req.method === 'GET') return events(req, res, code);
+      if (m[2] === 'frame' && req.method === 'POST') return postFrame(req, res, code);
     }
     send(res, 404, { error: 'Not found' });
   }
 
+  let lastRecordSweep = 0;
   function sweep() {
     const now = o.now();
+    if (now - lastRecordSweep > 3600_000) { lastRecordSweep = now; recordUsage(); }
     for (const [code, room] of rooms) if (now - room.lastPhone > o.roomTtlMs) closeRoom(code);
     for (const [ip, times] of ipLog) {
       const recent = times.filter((t) => now - t < 3600_000);
@@ -246,7 +324,7 @@ export function createApp(options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 8004);
   const host = process.env.HOST || '127.0.0.1';
-  const { server } = createApp();
+  const { server } = createApp({ recordDir: process.env.RECORD_DIR || null });
   server.listen(port, host, () => console.log(`ScaleReader on http://${host}:${port}`));
   const stop = () => {
     server.close();

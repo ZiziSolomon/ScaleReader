@@ -69,6 +69,24 @@ try {
   console.log('log rows:', await ev(laptop, `logBody.children.length`), '(zero is skipped)');
   await ev(laptop, `document.getElementById('logNow').click(); 1`);
   console.log('after Log now:', await ev(laptop, `[...logBody.querySelectorAll('td')].slice(0,4).map(t=>t.textContent).join(' | ')`));
+
+  // Recording (only if the server has RECORD_DIR).
+  if (await ev(phone, `!recBox.hidden`)) {
+    await ev(phone, `recBox.open = true; recLabel.value = '0.000'; document.getElementById('record').click(); 1`);
+    await sleep(5000);
+    console.log('recording:', await ev(phone, `recStatus.textContent`));
+    await ev(phone, `document.getElementById('record').click(); 1`);
+  } else console.log('recording: off on this server');
+  // The code survives a phone reload.
+  await ev(phone, `location.reload(); 1`);
+  await sleep(2500);
+  console.log('code after reload:', await ev(phone, `code.textContent.replace(' ', '')`), 'was', code);
+  // The code box works on a /v/ page whose code failed.
+  await ev(laptop, `location.href = '/v/ZZZZZZ'; 1`);
+  await sleep(1500);
+  await ev(laptop, `codeInput.value = '${code.slice(0, 3)} ${code.slice(3)}'; joinForm.requestSubmit(); 1`);
+  await sleep(2000);
+  console.log('laptop after typing code:', await ev(laptop, `location.pathname + ' | ' + conn.textContent`));
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 1, mobile: false }, laptop);
   await sleep(500);
   await shot(laptop, `${S}/laptop.png`);

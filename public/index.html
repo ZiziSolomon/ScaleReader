@@ -14,6 +14,7 @@
     <div id="url" class="url">…</div>
     <div class="label">and enter</div>
     <div id="code" class="code" aria-live="polite">······</div>
+    <button id="newCode" type="button" class="linkish">New code</button>
   </div>
   <div id="viewers" class="pill">Laptop not connected</div>
 </header>
@@ -66,6 +67,15 @@
         <label>Hidden on the left <input id="hidden" type="number" min="0" max="3" value="1"></label>
       </div>
       <p class="hint">"Hidden on the left" counts digit positions that only light up for heavier things (like the tens digit).</p>
+    </details>
+    <details id="recBox" hidden>
+      <summary>Record test frames</summary>
+      <p class="hint">Sends the whole camera picture every 2 seconds (up to 60) to the ScaleReader server, so the reader can be improved using real frames. Kept for 7 days and never shown on the website. Optional: type what the scale shows, and update it as the weight changes.</p>
+      <div class="row">
+        <label>Scale shows <input id="recLabel" inputmode="decimal" size="8" maxlength="20" placeholder="e.g. 12.345"></label>
+        <button id="record" type="button">Start recording</button>
+      </div>
+      <p id="recStatus" class="status" aria-live="polite"></p>
     </details>
     <div class="row"><button id="torch" type="button" hidden>Torch</button></div>
   </section>

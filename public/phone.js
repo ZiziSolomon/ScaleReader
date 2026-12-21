@@ -1,5 +1,5 @@
 // Phone page: camera -> recogniser -> relay. See architecture.md.
-import { DEFAULT_CAL, recognise, calibrate, autoCalibrate, prepare, StabilityTracker } from './recognise.js';
+import { DEFAULT_CAL, recognise, calibrate, autoCalibrate, chooseMix, prepare, StabilityTracker } from './recognise.js';
 import { enhance } from './enhance.js';
 
 const $ = (id) => document.getElementById(id);
@@ -17,7 +17,12 @@ const HEARTBEAT_MS = 1000;     // resend an unchanged reading this often
 function loadCal() {
   try {
     const c = JSON.parse(localStorage.getItem('sr.cal'));
-    if (c && Array.isArray(c.quad) && c.quad.length === 4) return { ...DEFAULT_CAL, ...c };
+    // Keep only what set-up decided; thresholds come from the current code,
+    // so a fix to them reaches phones that set up before it.
+    if (c && Array.isArray(c.quad) && c.quad.length === 4) {
+      const keep = ['quad', 'digits', 'hidden', 'digitWidth', 'skew', 'mix', 'calibrated'];
+      return { ...DEFAULT_CAL, ...Object.fromEntries(keep.filter((k) => k in c).map((k) => [k, c[k]])) };
+    }
   } catch { /* fall through */ }
   // hidden: 1 suits the scale this was built for (4 digits at zero, a tens
   // digit appears from 10 g); changeable under More settings.
@@ -40,19 +45,25 @@ function showCalStatus(text, kind = '') {
 
 let room = null;
 
+// One code per phone per day (London date), unless "New code" is tapped. If
+// the server has forgotten the code (restart, idle), it gives the same one back.
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+
 async function ensureRoom() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem('sr.room')); } catch { /* none */ }
+  if (saved && saved.day !== today()) saved = null;
   const res = await fetch('/api/room', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(saved || {}),
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || `Server said ${res.status}`);
   room = body;
-  localStorage.setItem('sr.room', JSON.stringify({ code: room.code, token: room.token }));
+  localStorage.setItem('sr.room', JSON.stringify({ code: room.code, token: room.token, day: today() }));
   $('code').textContent = `${room.code.slice(0, 3)} ${room.code.slice(3)}`;
   $('url').textContent = `${location.host}/view`;
   setViewers(room.viewers);
+  $('recBox').hidden = !room.record;
 }
 
 function setViewers(n) {
@@ -62,6 +73,12 @@ function setViewers(n) {
 }
 
 ensureRoom().catch((e) => { $('code').textContent = 'offline'; $('viewers').textContent = e.message; });
+
+$('newCode').addEventListener('click', () => {
+  localStorage.removeItem('sr.room');
+  room = null;
+  ensureRoom().catch((e) => { $('code').textContent = 'offline'; $('viewers').textContent = e.message; });
+});
 
 // ---------- publishing ----------
 // One request in flight at a time; if readings arrive faster, only the newest
@@ -96,8 +113,11 @@ async function pump() {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${room.token}` },
       body: JSON.stringify(body),
     });
-    if (res.status === 404 || res.status === 403) {
-      // Server restarted or the room expired: get a fresh code.
+    if (res.status === 404) {
+      // Server restarted or the room expired: ask for the same code back.
+      await ensureRoom();
+    } else if (res.status === 403) {
+      // Someone else holds this code now: a fresh one.
       localStorage.removeItem('sr.room');
       await ensureRoom();
     } else if (res.ok) {
@@ -216,15 +236,16 @@ function grabFrame() {
   if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
   wctx.drawImage(video, 0, 0, w, h);
   const id = wctx.getImageData(0, 0, w, h);
-  return prepare({ width: w, height: h, data: id.data, channels: 4 });
+  return prepare({ width: w, height: h, data: id.data, channels: 4 }, cal.mix);
 }
 
-let lastPreview = 0;
+let lastPreview = 0, lastState = null;
 function tick() {
   if (video.readyState >= 2 && video.videoWidth) {
     const frame = grabFrame();
     lastResult = recognise(frame, cal);
     const st = tracker.update(lastResult, performance.now());
+    lastState = st.state;
     showReading(st);
     draw();
     publish({ state: st.state, text: st.text });
@@ -399,7 +420,8 @@ $('calibrate').addEventListener('click', () => {
   // Let the "Calibrating…" text paint before the (blocking) search runs.
   setTimeout(() => {
     try {
-      const r = calibrate(grabFrame(), cal, expected);
+      const frame = grabFrame();
+      const r = calibrate(frame, { ...cal, mix: chooseMix(frame, cal.quad) }, expected);
       if (r.ok) {
         cal = { ...r.cal, calibrated: true };
         saveCal();
@@ -450,4 +472,56 @@ $('resetBox').addEventListener('click', () => {
   saveCal();
   showCalStatus('Box reset: drag the corners onto the digits.', '');
   draw();
+});
+
+// ---------- recording test frames ----------
+// Full camera frames go to the server (kept 7 days, never shown on the site),
+// with what the phone read and an optional note of what the scale really
+// showed, so recognition can be tuned on real frames without setting up again.
+
+const RECORD_EVERY_MS = 2000;
+const fullCanvas = document.createElement('canvas');
+let recording = false, recBusy = false;
+
+function setRecording(on, note) {
+  recording = on;
+  $('record').textContent = on ? 'Stop recording' : 'Start recording';
+  $('recStatus').classList.toggle('rec-on', on);
+  if (note !== undefined) $('recStatus').textContent = note;
+}
+
+async function sendFrame() {
+  if (!recording || recBusy || !room || !video.videoWidth) return;
+  recBusy = true;
+  try {
+    fullCanvas.width = video.videoWidth;
+    fullCanvas.height = video.videoHeight;
+    fullCanvas.getContext('2d').drawImage(video, 0, 0);
+    const r = lastResult || {};
+    const res = await fetch(`/api/room/${room.code}/frame`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${room.token}` },
+      body: JSON.stringify({
+        jpeg: fullCanvas.toDataURL('image/jpeg', 0.92),
+        label: $('recLabel').value.trim(),
+        read: { state: lastState, text: r.text ?? null, reason: r.reason ?? '' },
+        cal, workWidth: MAX_WORK_WIDTH,
+      }),
+    });
+    const b = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setRecording(b.left > 0, `● Recording: ${b.saved} frames sent${b.left > 0 ? ` (${b.left} more allowed)` : '. That is the limit for this code.'}`);
+    } else if (res.status !== 429 || b.error !== 'Slow down') {
+      setRecording(false, `Recording stopped: ${b.error || `server said ${res.status}`}`);
+    }
+  } catch {
+    setRecording(false, 'Recording stopped: no connection');
+  } finally {
+    recBusy = false;
+  }
+}
+setInterval(sendFrame, RECORD_EVERY_MS);
+$('record').addEventListener('click', () => {
+  setRecording(!recording, recording ? 'Recording stopped.' : '● Recording…');
+  if (recording) sendFrame();
 });

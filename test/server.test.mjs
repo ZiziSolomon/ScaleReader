@@ -123,6 +123,29 @@ test('a reloading phone keeps its code', async () => {
   assert.notEqual(other.code, room.code);
 });
 
+test('after a server restart the phone gets its old code back', async () => {
+  const room = await newRoom();
+  app.server.closeAllConnections();
+  await new Promise((r) => app.server.close(r));
+  await start();                                   // a fresh server knows no rooms
+  const res = await post('/api/room', { code: room.code, token: room.token });
+  const again = await res.json();
+  assert.equal(again.code, room.code);
+  assert.equal((await reading(again, { state: 'stable', text: '1.000' })).status, 200);
+});
+
+test('a code someone else holds is not handed over', async () => {
+  const room = await newRoom();
+  const other = { code: room.code, token: 'x'.repeat(32) };
+  const got = await (await post('/api/room', other)).json();
+  assert.notEqual(got.code, room.code);
+});
+
+test('a malformed code or token just gets a new room', async () => {
+  const got = await (await post('/api/room', { code: '../../x', token: 'short' })).json();
+  assert.match(got.code, /^[A-HJKMNP-Z2-9]{6}$/);
+});
+
 test('phones are rate limited per room', async () => {
   await app.server.close();
   app.server.closeAllConnections();
@@ -182,4 +205,51 @@ test('pages are served with a strict content security policy', async () => {
   assert.equal((await fetch(base + '/../server.mjs')).status, 404);
   assert.equal((await fetch(base + '/%2e%2e/server.mjs')).status, 404);
   assert.equal((await fetch(base + '/package.json')).status, 404);
+});
+
+// --- test recordings -------------------------------------------------------
+
+import { mkdtempSync, readdirSync as ls, readFileSync as rd, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const JPEG = 'data:image/jpeg;base64,' + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]).toString('base64');
+const frame = (room, body) => post(`/api/room/${room.code}/frame`, body, { authorization: `Bearer ${room.token}` });
+
+test('recording is off unless the server has somewhere to put it', async () => {
+  const room = await newRoom();
+  assert.equal(room.record, false);
+  assert.equal((await frame(room, { jpeg: JPEG })).status, 404);
+});
+
+test('recorded frames are saved with their notes, only by the phone, within limits', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sr-rec-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  app.server.closeAllConnections();
+  await new Promise((r) => app.server.close(r));
+  await start({ recordDir: dir, framesPerRoom: 2, frameGapMs: 1000 });
+  const room = await newRoom();
+  assert.equal(room.record, true);
+
+  assert.equal((await post(`/api/room/${room.code}/frame`, { jpeg: JPEG })).status, 403, 'no token');
+  assert.equal((await frame(room, { jpeg: 'data:image/jpeg;base64,AAAA' })).status, 400, 'not a JPEG');
+  clock.t += 2000;   // any attempt counts towards the rate limit
+
+  const res = await frame(room, { jpeg: JPEG, label: '12.345', read: { state: 'stable', text: '12.340', reason: '' }, cal: { digits: 4 } });
+  assert.equal(res.status, 200);
+  assert.equal((await frame(room, { jpeg: JPEG })).status, 429, 'too soon');
+  clock.t += 2000;
+  assert.equal((await frame(room, { jpeg: JPEG, label: '<script>' })).status, 200);
+  clock.t += 2000;
+  assert.equal((await frame(room, { jpeg: JPEG })).status, 429, 'over the per-code limit');
+
+  const [sub] = ls(dir);
+  assert.match(sub, new RegExp(`_${room.code}$`));
+  const files = ls(join(dir, sub)).sort();
+  assert.equal(files.filter((f) => f.endsWith('.jpg')).length, 2);
+  const notes = JSON.parse(rd(join(dir, sub, files.find((f) => f.endsWith('.json')))));
+  assert.equal(notes.label, '12.345');
+  assert.equal(notes.read.text, '12.340');
+  const second = JSON.parse(rd(join(dir, sub, files.filter((f) => f.endsWith('.json'))[1])));
+  assert.equal(second.label, '', 'odd labels are dropped');
 });
