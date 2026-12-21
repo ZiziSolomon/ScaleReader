@@ -10,7 +10,7 @@ Group=scalereader
 WorkingDirectory=/opt/scalereader
 Environment=PORT=8004
 Environment=HOST=127.0.0.1
-ExecStart=/opt/node/bin/node server.mjs
+ExecStart=/opt/node/current/bin/node server.mjs
 Restart=on-failure
 RestartSec=5
 # Small and stateless: cap memory so it can never crowd the shared 1 GB box.
