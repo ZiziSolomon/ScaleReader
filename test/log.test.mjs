@@ -49,15 +49,15 @@ test('timestamps are London wall-clock time, summer and winter', () => {
   assert.equal(londonStamp(Date.UTC(2026, 6, 1, 11, 5, 9)), '2026-07-01 12:05:09');     // BST
 });
 
-test('CSV: header, readings kept as shown, unit quoted and defused', () => {
+test('CSV: header, readings kept as shown, unit and label quoted and defused', () => {
   const csv = csvFor([
     { t: Date.UTC(2026, 11, 21, 9, 0, 0), text: '0.120', unit: 'g' },
-    { t: Date.UTC(2026, 11, 21, 9, 0, 5), text: '-1.5', unit: '=HYPERLINK("x")' },
-    { t: Date.UTC(2026, 11, 21, 9, 0, 9), text: '2', unit: 'g, net' },
+    { t: Date.UTC(2026, 11, 21, 9, 0, 5), text: '-1.5', unit: '=HYPERLINK("x")', label: '@SUM(A1)' },
+    { t: Date.UTC(2026, 11, 21, 9, 0, 9), text: '2', unit: 'g, net', label: 'gold ring' },
   ]);
   assert.equal(csv,
-    'time,reading,unit\r\n' +
-    '2026-12-21 09:00:00,0.120,g\r\n' +
-    '2026-12-21 09:00:05,-1.5,"\'=HYPERLINK(""x"")"\r\n' +
-    '2026-12-21 09:00:09,2,"g, net"\r\n');
+    'time,reading,unit,label\r\n' +
+    '2026-12-21 09:00:00,0.120,g,\r\n' +
+    '2026-12-21 09:00:05,-1.5,"\'=HYPERLINK(""x"")",\'@SUM(A1)\r\n' +
+    '2026-12-21 09:00:09,2,"g, net",gold ring\r\n');
 });

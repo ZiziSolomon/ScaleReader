@@ -48,14 +48,14 @@
   <section id="logSection" class="card" hidden>
     <div class="log-head">
       <h2>Log</h2>
-      <label><input id="autoLog" type="checkbox" checked> Log each new stable reading</label>
-      <label><input id="skipZero" type="checkbox" checked> Skip zero</label>
+      <span class="hint">Every new stable reading, kept with this code for 24 hours, shared by everyone who has the code.</span>
+      <label><input id="skipZero" type="checkbox" checked> Hide zeros</label>
       <span class="spacer"></span>
       <button id="download" type="button">Download CSV</button>
       <button id="clear" type="button" class="danger">Clear</button>
     </div>
     <table class="log">
-      <thead><tr><th>#</th><th>Time</th><th class="num">Reading</th><th>Unit</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>Time</th><th class="num">Reading</th><th>Unit</th><th>Label</th><th></th></tr></thead>
       <tbody id="logBody"></tbody>
     </table>
     <p id="logEmpty" class="hint">Nothing logged yet. Put something on the scale; once the reading settles it appears here.</p>

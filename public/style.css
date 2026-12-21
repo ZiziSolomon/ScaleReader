@@ -104,3 +104,5 @@ table.log td:last-child { width: 1%; text-align: right; }
 .linkish { background: none; border: 1px solid rgba(255,255,255,0.35); color: inherit; border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.8rem; margin-top: 0.3rem; cursor: pointer; }
 .rec-on { color: #b3261e; font-weight: 600; }
 .ver { color: var(--muted); font-size: 0.7rem; text-align: center; margin: 1.5rem 0 0.5rem; }
+input.label { width: 100%; min-width: 8rem; border: 1px solid transparent; background: transparent; padding: 0.2rem 0.3rem; border-radius: 6px; font: inherit; }
+input.label:hover, input.label:focus { border-color: var(--line); background: #fff; }

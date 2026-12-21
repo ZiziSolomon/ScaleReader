@@ -1,5 +1,5 @@
 // Laptop page: live reading from a paired phone, plus a log with CSV export.
-import { csvFor, shouldAutoLog } from './log.js';
+import { csvFor } from './log.js';
 import { enhance } from './enhance.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +44,7 @@ async function connect() {
   }
   if (res.status === 404) {
     setConn('Code not found', 'bad');
-    showJoinError(`No phone is using the code ${code.slice(0, 3)} ${code.slice(3)}. Check the code on the phone (the phone keeps one code all day, unless New code was tapped).`);
+    showJoinError(`Nothing is using the code ${code.slice(0, 3)} ${code.slice(3)}. Check the code on the phone. A code and its log are kept for 24 hours after its last weight.`);
     $('live').hidden = true;
     return;
   }
@@ -66,6 +66,10 @@ async function connect() {
       $('crop').src = crop;
       $('crop').hidden = false;
     }
+  });
+  es.addEventListener('log', (e) => {
+    log = JSON.parse(e.data).entries;
+    renderLog();
   });
   es.addEventListener('closed', () => {
     es.close();
@@ -119,13 +123,9 @@ const unit = () => unitInput.value.trim();
 unitInput.addEventListener('input', () => { localStorage.setItem('sr.unit', unit()); $('unitShow').textContent = unit(); });
 $('unitShow').textContent = unit();
 
-for (const id of ['autoLog', 'skipZero']) {
-  const saved = localStorage.getItem(`sr.${id}`);
-  if (saved !== null) $(id).checked = saved === '1';
-  $(id).addEventListener('change', () => localStorage.setItem(`sr.${id}`, $(id).checked ? '1' : '0'));
-}
-
-let lastAuto = null;  // text of the last stable reading auto-log considered
+const skip = localStorage.getItem('sr.skipZero');
+if (skip !== null) $('skipZero').checked = skip === '1';
+$('skipZero').addEventListener('change', () => { localStorage.setItem('sr.skipZero', $('skipZero').checked ? '1' : '0'); renderLog(); });
 
 function onReading(r) {
   current = r;
@@ -134,61 +134,80 @@ function onReading(r) {
   badge.textContent = { stable: 'Stable', changing: 'Settling…', unreadable: "Can't read" }[r.state];
   badge.className = `badge ${r.state}`;
   $('logNow').disabled = r.text === null;
-
-  const decision = shouldAutoLog(r, lastAuto, { auto: $('autoLog').checked, skipZero: $('skipZero').checked });
-  lastAuto = decision.lastAuto;
-  // Readings replayed on (re)connect are old news: don't log them again.
-  if (decision.log && r.age < 3000) addEntry(r.text);
 }
 
-$('logNow').addEventListener('click', () => { if (current?.text != null) addEntry(current.text); });
+// ---------- the log (kept on the server, shared by everyone with the code) ----------
 
-// ---------- log (kept in this browser) ----------
+let log = [];   // [{ id, t, text, manual? }], from the server
 
-let log = [];
-try { log = JSON.parse(localStorage.getItem('sr.log')) || []; } catch { log = []; }
-const saveLog = () => localStorage.setItem('sr.log', JSON.stringify(log));
-
-function addEntry(text) {
-  log.push({ t: Date.now(), text, unit: unit() });
-  saveLog();
-  renderLog();
+async function logRequest(path, body) {
+  try {
+    const res = await fetch(`/api/room/${code}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) setConn(`Log: ${(await res.json().catch(() => ({}))).error || res.status}`, 'bad');
+  } catch {
+    setConn('Offline: log change not saved', 'bad');
+  }
 }
+$('logNow').addEventListener('click', () => { if (current?.text != null) logRequest('log', { text: current.text }); });
+
+// What's shown (and downloaded): optionally without zeros, which are mostly
+// the empty scale between weighings.
+const shown = () => log.filter((e) => !($('skipZero').checked && Number(e.text) === 0));
 
 const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', second: '2-digit', day: 'numeric', month: 'short' });
 
+// Don't redraw the table under someone typing a label (a new reading would
+// wipe what they're typing); redraw when they leave the box.
+let renderWaiting = false;
 function renderLog() {
+  if (document.activeElement?.classList.contains('label')) { renderWaiting = true; return; }
   const body = $('logBody');
   body.replaceChildren();
-  log.slice().reverse().forEach((entry, k) => {
-    const idx = log.length - 1 - k;
+  const list = shown();
+  list.slice().reverse().forEach((entry, k) => {
+    const idx = list.length - 1 - k;
     const tr = document.createElement('tr');
-    const cells = [String(idx + 1), timeFmt.format(entry.t), entry.text, entry.unit];
+    const cells = [String(idx + 1), timeFmt.format(entry.t), entry.text, unit()];
     cells.forEach((v, i) => {
       const td = document.createElement('td');
       td.textContent = v;            // textContent, never innerHTML: unit is user text
       if (i === 2) td.className = 'num';
       tr.append(td);
     });
+    // Label: typed here, saved for everyone when you press Enter or leave the box.
+    const lab = document.createElement('input');
+    lab.className = 'label';
+    lab.maxLength = 80;
+    lab.value = entry.label ?? '';
+    lab.placeholder = 'add a label';
+    lab.setAttribute('aria-label', `Label for entry ${idx + 1}`);
+    const commit = () => { if (lab.value.trim() !== (entry.label ?? '')) logRequest('log/label', { id: entry.id, label: lab.value }); };
+    lab.addEventListener('keydown', (e) => { if (e.key === 'Enter') lab.blur(); });
+    lab.addEventListener('blur', () => { commit(); if (renderWaiting) { renderWaiting = false; renderLog(); } });
+    const ltd = document.createElement('td');
+    ltd.append(lab);
+    tr.append(ltd);
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'icon';
     del.title = 'Delete this entry';
     del.setAttribute('aria-label', `Delete entry ${idx + 1}`);
     del.textContent = '×';
-    del.addEventListener('click', () => { log.splice(idx, 1); saveLog(); renderLog(); });
+    del.addEventListener('click', () => logRequest('log/delete', { id: entry.id }));
     const td = document.createElement('td');
     td.append(del);
     tr.append(td);
     body.append(tr);
   });
-  $('logEmpty').hidden = log.length > 0;
-  $('download').disabled = $('clear').disabled = log.length === 0;
+  $('logEmpty').hidden = list.length > 0;
+  $('download').disabled = list.length === 0;
+  $('clear').disabled = log.length === 0;
 }
 renderLog();
+unitInput.addEventListener('input', renderLog);
 
 $('download').addEventListener('click', () => {
-  const blob = new Blob([csvFor(log)], { type: 'text/csv;charset=utf-8' });
+  const blob = new Blob([csvFor(shown().map((e) => ({ ...e, unit: unit() })))], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   const stamp = new Date().toISOString().slice(0, 10);
@@ -201,14 +220,12 @@ $('download').addEventListener('click', () => {
 let clearArmed = null;
 $('clear').addEventListener('click', () => {
   if (!clearArmed) {
-    $('clear').textContent = 'Really clear?';
+    $('clear').textContent = 'Clear for everyone?';
     clearArmed = setTimeout(() => { clearArmed = null; $('clear').textContent = 'Clear'; }, 3000);
     return;
   }
   clearTimeout(clearArmed);
   clearArmed = null;
   $('clear').textContent = 'Clear';
-  log = [];
-  saveLog();
-  renderLog();
+  logRequest('log/clear', {});
 });

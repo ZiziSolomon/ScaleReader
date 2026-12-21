@@ -26,14 +26,14 @@ export function londonStamp(t) {
 function csvField(v) {
   let s = String(v);
   // A cell starting with = + - @ can be run as a formula by spreadsheet apps.
-  // Readings are validated numbers (a leading minus is fine); the unit is
-  // free text, so neutralise it there.
+  // Readings are validated numbers (a leading minus is fine); the unit and
+  // label are free text, so neutralise them there.
   if (/^[=+\-@\t\r]/.test(s) && !/^-?[0-9.]+$/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 export function csvFor(log) {
-  const rows = [['time', 'reading', 'unit']];
-  for (const e of log) rows.push([londonStamp(e.t), e.text, e.unit]);
+  const rows = [['time', 'reading', 'unit', 'label']];
+  for (const e of log) rows.push([londonStamp(e.t), e.text, e.unit, e.label ?? '']);
   return rows.map((r) => r.map(csvField).join(',')).join('\r\n') + '\r\n';
 }

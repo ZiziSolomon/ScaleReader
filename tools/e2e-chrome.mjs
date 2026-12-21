@@ -66,9 +66,18 @@ try {
   await sleep(4000);
   console.log('laptop:', await ev(laptop, `[conn.textContent, value.textContent, state.textContent, seen.textContent, crop.hidden ? 'no crop' : 'crop shown', cropEnhanced.hidden ? 'no contrast view' : 'contrast view shown'].join(' | ')`));
   console.log('phone now says:', await ev(phone, `viewers.textContent`));
-  console.log('log rows:', await ev(laptop, `logBody.children.length`), '(zero is skipped)');
+  console.log('log rows (zeros hidden):', await ev(laptop, `logBody.children.length`));
+  await ev(laptop, `skipZero.click(); 1`);
+  await sleep(300);
+  console.log('log rows (zeros shown):', await ev(laptop, `logBody.children.length`));
   await ev(laptop, `document.getElementById('logNow').click(); 1`);
-  console.log('after Log now:', await ev(laptop, `[...logBody.querySelectorAll('td')].slice(0,4).map(t=>t.textContent).join(' | ')`));
+  await sleep(800);
+  console.log('after Log now:', await ev(laptop, `logBody.children.length + ' rows; newest: ' + [...logBody.querySelectorAll('tr')[0].querySelectorAll('td')].slice(1,3).map(t=>t.textContent).join(' | ')`));
+  await ev(laptop, `(() => { const i = logBody.querySelector('input.label'); i.focus(); i.value = 'test ring'; i.blur(); return 1; })()`);
+  await sleep(800);
+  await ev(laptop, `location.reload(); 1`);
+  await sleep(2500);
+  console.log('after laptop reload:', await ev(laptop, `logBody.children.length + ' rows; labels: ' + [...logBody.querySelectorAll('input.label')].map(i=>i.value).filter(Boolean).join(',')`));
 
   // Recording (only if the server has RECORD_DIR).
   if (await ev(phone, `!recBox.hidden`)) {

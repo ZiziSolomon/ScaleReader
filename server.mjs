@@ -2,13 +2,15 @@
 //
 // The phone POSTs small JSON readings; laptops listen with Server-Sent Events
 // (SSE), a one-way server->browser stream built into every browser. No npm
-// dependencies. Rooms live in memory only: nothing is written to disk. After a
-// restart (or 2 h idle) a phone that still holds its code and token gets the
-// same code back, so a laptop's bookmarked /v/CODE keeps working.
+// dependencies. Each code (room) keeps a shared log of stable readings, which
+// any page with the code can see and edit. Rooms last 24 h after the phone's
+// last message, and are saved to disk (stateDir) so a restart loses nothing.
+// A phone that still holds its code and token gets the same code back.
 
 import http from 'node:http';
 import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, rename, unlink } from 'node:fs/promises';
+import { shouldAutoLog } from './public/log.js';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -22,8 +24,11 @@ const STATES = new Set(['stable', 'changing', 'unreadable']);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
 const DEFAULTS = {
-  maxRooms: 200,
-  roomTtlMs: 2 * 60 * 60 * 1000,    // dropped after 2 h without a phone message
+  maxRooms: 1000,
+  roomTtlMs: 24 * 60 * 60 * 1000,   // kept 24 h after the phone's last message
+  stateDir: null,                   // where rooms are saved; null = memory only
+  maxLogEntries: 5000,              // per code; the oldest go first
+  logEditsPerSec: 5,                // per code, for add/delete/clear from pages
   maxBody: 64 * 1024,               // a reading plus a small JPEG crop
   ratePerSec: 20,                   // phone messages per room
   maxViewers: 5,
@@ -135,6 +140,104 @@ export function createApp(options = {}) {
     if (!room) return;
     for (const v of room.viewers) { sse(v, 'closed', {}); v.end(); }
     rooms.delete(code);
+    if (o.stateDir) unlink(path.join(o.stateDir, `${code}.json`)).catch(() => {});
+  }
+
+  // --- rooms: state, saving, the shared log ---
+
+  function newRoomState({ token, lastPhone, log = [], lastAuto = null, nextId = 1 }) {
+    return {
+      token, lastPhone, log, lastAuto, nextId,
+      viewers: new Set(), last: null, crop: null,
+      bucket: o.ratePerSec, bucketAt: lastPhone, editBucket: o.logEditsPerSec, editAt: lastPhone,
+    };
+  }
+
+  // Each room is one small JSON file (it holds the phone's token: 0600).
+  // Written via a temporary file and a rename, so a crash can't leave half a file.
+  const saving = new Map();
+  function save(code) {
+    if (!o.stateDir) return;
+    const room = rooms.get(code);
+    if (!room) return;
+    room.savedAt = o.now();
+    if (saving.has(code)) { saving.get(code).again = true; return; }
+    const job = { again: false };
+    saving.set(code, job);
+    (async () => {
+      do {
+        job.again = false;
+        const r = rooms.get(code);
+        if (!r) break;
+        const file = path.join(o.stateDir, `${code}.json`);
+        const data = JSON.stringify({ token: r.token, lastPhone: r.lastPhone, log: r.log, lastAuto: r.lastAuto, nextId: r.nextId });
+        await writeFile(file + '.tmp', data, { mode: 0o600 });
+        await rename(file + '.tmp', file);
+        // Expired while we were writing: don't leave it behind.
+        if (!rooms.has(code)) await unlink(file).catch(() => {});
+      } while (job.again);
+    })().catch((e) => console.error('save', code, e.message)).finally(() => saving.delete(code));
+  }
+  function loadRooms() {
+    if (!o.stateDir) return;
+    mkdirSync(o.stateDir, { recursive: true });
+    const now = o.now();
+    for (const f of readdirSync(o.stateDir)) {
+      const code = f.replace(/\.json$/, '');
+      if (!CODE_RE.test(code) || !f.endsWith('.json')) continue;
+      try {
+        const d = JSON.parse(readFileSync(path.join(o.stateDir, f), 'utf8'));
+        if (now - d.lastPhone > o.roomTtlMs || !TOKEN_RE.test(d.token)) { rmSync(path.join(o.stateDir, f), { force: true }); continue; }
+        rooms.set(code, newRoomState(d));
+      } catch (e) { console.error('load', f, e.message); }
+    }
+  }
+
+  function addEntry(code, room, text, t, manual) {
+    const entry = { id: room.nextId++, t, text, ...(manual ? { manual: true } : {}) };
+    room.log.push(entry);
+    if (room.log.length > o.maxLogEntries) room.log.splice(0, room.log.length - o.maxLogEntries);
+    broadcast(room, 'log', { entries: room.log });
+    save(code);
+  }
+
+  // Any page with the code may add, delete or clear (the code is the key,
+  // as it is for watching).
+  async function editLog(req, res, code, what) {
+    const room = rooms.get(code);
+    if (!room) return send(res, 404, { error: 'No such code' });
+    const now = o.now();
+    room.editBucket = Math.min(o.logEditsPerSec, room.editBucket + ((now - room.editAt) / 1000) * o.logEditsPerSec);
+    room.editAt = now;
+    if (room.editBucket < 1) return send(res, 429, { error: 'Slow down' });
+    room.editBucket -= 1;
+    const body = await readJson(req, res);
+    if (body === undefined) return;
+    if (what === 'log') {
+      if (!(typeof body.text === 'string' && /^-?[0-9.]{1,12}$/.test(body.text))) return send(res, 400, { error: 'Bad text' });
+      addEntry(code, room, body.text, now, true);
+    } else if (what === 'log/label') {
+      // Free text from people: kept short, stored and sent as plain data
+      // (pages show it with textContent; the CSV defuses formulas).
+      const e = room.log.find((x) => x.id === body.id);
+      if (!e) return send(res, 404, { error: 'No such entry' });
+      if (typeof body.label !== 'string' || body.label.length > 80 || /[\u0000-\u001f]/.test(body.label)) return send(res, 400, { error: 'Bad label' });
+      const label = body.label.trim();
+      if (label) e.label = label; else delete e.label;
+      broadcast(room, 'log', { entries: room.log });
+      save(code);
+    } else if (what === 'log/delete') {
+      const i = room.log.findIndex((e) => e.id === body.id);
+      if (i < 0) return send(res, 404, { error: 'No such entry' });
+      room.log.splice(i, 1);
+      broadcast(room, 'log', { entries: room.log });
+      save(code);
+    } else {
+      room.log = [];
+      broadcast(room, 'log', { entries: room.log });
+      save(code);
+    }
+    send(res, 200, { entries: room.log.length });
   }
 
   // --- handlers ---
@@ -148,6 +251,7 @@ export function createApp(options = {}) {
     if (offered && rooms.has(body.code) && tokenMatches(rooms.get(body.code), `Bearer ${body.token}`)) {
       const room = rooms.get(body.code);
       room.lastPhone = now;
+      save(body.code);
       return send(res, 200, { code: body.code, token: room.token, viewers: room.viewers.size, record: !!o.recordDir });
     }
     const ip = clientIp(req);
@@ -162,7 +266,8 @@ export function createApp(options = {}) {
     const restore = offered && !rooms.has(body.code);
     const code = restore ? body.code : newCode();
     const token = restore ? body.token : randomBytes(24).toString('base64url');
-    rooms.set(code, { token, viewers: new Set(), last: null, crop: null, lastPhone: now, bucket: o.ratePerSec, bucketAt: now });
+    rooms.set(code, newRoomState({ token, lastPhone: now }));
+    save(code);
     send(res, 201, { code, token, viewers: 0, record: !!o.recordDir });
   }
 
@@ -189,6 +294,11 @@ export function createApp(options = {}) {
     const reading = { state, text, value: text === null ? null : Number(text), at: now };
     room.last = reading;
     broadcast(room, 'reading', { ...reading, age: 0 });
+    // The shared log: each new stable reading once (zeros too: pages can hide them).
+    const d = shouldAutoLog(reading, room.lastAuto, { auto: true, skipZero: false });
+    room.lastAuto = d.lastAuto;
+    if (d.log) addEntry(code, room, text, now, false);
+    else if (now - (room.savedAt ?? 0) > 600_000) save(code);   // keep lastPhone fresh on disk
     if (crop) {
       room.crop = { crop, at: now };
       broadcast(room, 'crop', { crop, age: 0 });
@@ -210,6 +320,7 @@ export function createApp(options = {}) {
     }
   }
   recordUsage();
+  loadRooms();
 
   async function postFrame(req, res, code) {
     if (!o.recordDir) return send(res, 404, { error: 'Recording is off on this server' });
@@ -268,6 +379,7 @@ export function createApp(options = {}) {
     // Catch the new viewer up; "age" lets it show how stale this is.
     if (room.last) sse(res, 'reading', { ...room.last, age: now - room.last.at });
     if (room.crop) sse(res, 'crop', { crop: room.crop.crop, age: now - room.crop.at });
+    sse(res, 'log', { entries: room.log });
     room.viewers.add(res);
     const beat = setInterval(() => res.write(': ping\n\n'), o.heartbeatMs);
     beat.unref?.();
@@ -297,7 +409,7 @@ export function createApp(options = {}) {
     }
     if (p === '/api/room' && req.method === 'POST') return createRoom(req, res);
 
-    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame))?$/.exec(p);
+    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame|log|log\/delete|log\/clear|log\/label))?$/.exec(p);
     if (m) {
       const code = m[1].toUpperCase();
       if (!CODE_RE.test(code)) return send(res, 404, { error: 'No such code' });
@@ -308,6 +420,7 @@ export function createApp(options = {}) {
       if (m[2] === 'reading' && req.method === 'POST') return postReading(req, res, code);
       if (m[2] === 'events' && req.method === 'GET') return events(req, res, code);
       if (m[2] === 'frame' && req.method === 'POST') return postFrame(req, res, code);
+      if (m[2]?.startsWith('log') && req.method === 'POST') return editLog(req, res, code, m[2]);
     }
     send(res, 404, { error: 'Not found' });
   }
@@ -341,7 +454,7 @@ export function createApp(options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 8004);
   const host = process.env.HOST || '127.0.0.1';
-  const { server } = createApp({ recordDir: process.env.RECORD_DIR || null });
+  const { server } = createApp({ recordDir: process.env.RECORD_DIR || null, stateDir: process.env.STATE_DIR || null });
   server.listen(port, host, () => console.log(`ScaleReader on http://${host}:${port}`));
   const stop = () => {
     server.close();

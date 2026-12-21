@@ -15,6 +15,9 @@ Environment=HOST=127.0.0.1
 StateDirectory=scalereader
 StateDirectoryMode=0750
 Environment=RECORD_DIR=/var/lib/scalereader/recordings
+# Codes and their shared logs (one small JSON file each, 0600, holds the
+# phone's token), kept 24 h after the last weight.
+Environment=STATE_DIR=/var/lib/scalereader/rooms
 ExecStart=/opt/node/current/bin/node server.mjs
 Restart=on-failure
 RestartSec=5

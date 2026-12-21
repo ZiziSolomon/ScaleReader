@@ -161,7 +161,7 @@ test('phones are rate limited per room', async () => {
 test('idle rooms expire and their viewers are told', async () => {
   const room = await newRoom();
   const sse = await listen(room.code);
-  clock.t += 2 * 60 * 60 * 1000 + 1;
+  clock.t += 24 * 60 * 60 * 1000 + 1;
   app.sweep();
   assert.deepEqual(await sse.next('closed'), {});
   assert.ok(await sse.ended());
@@ -171,9 +171,9 @@ test('idle rooms expire and their viewers are told', async () => {
 
 test('a room with recent phone activity does not expire', async () => {
   const room = await newRoom();
-  clock.t += 60 * 60 * 1000;
+  clock.t += 20 * 60 * 60 * 1000;
   await reading(room, { state: 'stable', text: '1' });
-  clock.t += 60 * 60 * 1000 + 1;
+  clock.t += 20 * 60 * 60 * 1000;
   app.sweep();
   assert.equal((await fetch(`${base}/api/room/${room.code}`)).status, 200);
 });
@@ -264,4 +264,72 @@ test('pages point at versioned scripts, so a deploy cannot leave a phone on old 
   assert.match(res.headers.get('cache-control'), /immutable/);
   assert.ok((await res.text()).includes(`from './recognise.js?v=${v}'`), 'imports versioned');
   assert.equal((await fetch(base + '/')).headers.get('cache-control'), 'no-store');
+});
+
+// --- the shared log ----------------------------------------------------------
+
+test('each new stable reading is logged once, and a late laptop gets the whole log', async () => {
+  const room = await newRoom();
+  for (const [state, text] of [['changing', '1.2'], ['stable', '1.250'], ['stable', '1.250'], ['changing', null], ['stable', '0.000'], ['stable', '1.250']]) {
+    await reading(room, { state, text });
+    clock.t += 100;
+  }
+  const s = await listen(room.code);
+  const { entries } = await s.next('log');
+  assert.deepEqual(entries.map((e) => e.text), ['1.250', '0.000', '1.250']);
+  s.close();
+});
+
+test('anyone with the code can add, label, delete and clear; others see it live', async () => {
+  const room = await newRoom();
+  await reading(room, { state: 'stable', text: '2.000' });
+  const s = await listen(room.code);
+  await s.next('log');
+  // No token; and time passes between edits (the edit rate limit refills).
+  const viewerPost = (path, body) => { clock.t += 500; return post(`/api/room/${room.code}/${path}`, body); };
+  assert.equal((await viewerPost('log', { text: '3.500' })).status, 200);
+  let { entries } = await s.next('log');
+  assert.deepEqual(entries.map((e) => [e.text, !!e.manual]), [['2.000', false], ['3.500', true]]);
+  assert.equal((await viewerPost('log/label', { id: entries[0].id, label: '  ring  ' })).status, 200);
+  ({ entries } = await s.next('log'));
+  assert.equal(entries[0].label, 'ring');
+  assert.equal((await viewerPost('log/label', { id: entries[0].id, label: 'x'.repeat(81) })).status, 400);
+  assert.equal((await viewerPost('log', { text: '=cmd' })).status, 400);
+  assert.equal((await viewerPost('log/delete', { id: entries[1].id })).status, 200);
+  ({ entries } = await s.next('log'));
+  assert.equal(entries.length, 1);
+  assert.equal((await viewerPost('log/clear', {})).status, 200);
+  ({ entries } = await s.next('log'));
+  assert.equal(entries.length, 0);
+  s.close();
+});
+
+test('codes and their logs survive a restart, and last 24 h after the last weight', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sr-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const restart = async () => {
+    app.server.closeAllConnections();
+    await new Promise((r) => app.server.close(r));
+    const keep = clock.t;
+    await start({ stateDir: dir });
+    clock.t = keep;
+  };
+  await restart();
+  const room = await newRoom();
+  await reading(room, { state: 'stable', text: '5.000' });
+  await new Promise((r) => setTimeout(r, 50));        // let the save land
+  await restart();
+  assert.equal((await fetch(`${base}/api/room/${room.code}`)).status, 200, 'still there after restart');
+  const s = await listen(room.code);
+  assert.deepEqual((await s.next('log')).entries.map((e) => e.text), ['5.000']);
+  s.close();
+  assert.equal((await reading(room, { state: 'stable', text: '6.000' })).status, 200, 'phone token still works');
+  clock.t += 23 * 3600_000;
+  app.sweep();
+  assert.equal((await fetch(`${base}/api/room/${room.code}`)).status, 200, 'kept at 23 h');
+  clock.t += 2 * 3600_000;
+  app.sweep();
+  assert.equal((await fetch(`${base}/api/room/${room.code}`)).status, 404, 'gone after 24 h');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(ls(dir).filter((f) => f.endsWith('.json')), [], 'file removed');
 });
