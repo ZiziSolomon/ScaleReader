@@ -8,8 +8,8 @@
  *    below the panel's typical blueness are painted white, out of the way.
  *    If too little of the digit region looks backlit (backlight off, or a
  *    display that isn't blue), nothing is cut and the whole region is used.
- * 2. Brightest channel, so the backlight turns light grey and segments stay
- *    dark, then a contrast stretch measured on the backlit pixels only: the
+ * 2. Average of the channels (a camera often clips blue on a blue backlight,
+ *    so the brightest channel can't be trusted), then a contrast stretch measured on the backlit pixels only: the
  *    darkest few percent go black, the background white.
  * img: { width, height, data: RGBA }. region: { x0, y0, x1, y1 } in pixels,
  * roughly the digits (used to judge what "backlit" looks like here).
@@ -18,11 +18,11 @@
 export function enhance(img, region = { x0: 0, y0: 0, x1: img.width, y1: img.height }) {
   const { width: w, height: h, data } = img;
   const n = w * h;
-  const val = new Uint8Array(n);
+  const val = new Float32Array(n);
   const blue = new Int16Array(n);
   for (let i = 0; i < n; i++) {
     const r = data[4 * i], g = data[4 * i + 1], b = data[4 * i + 2];
-    val[i] = Math.max(r, g, b);
+    val[i] = (r + g + b) / 3;   // a sum, not the brightest channel: a clipped channel can't hide the digits
     blue[i] = b - Math.max(r, g);
   }
 
@@ -47,7 +47,7 @@ export function enhance(img, region = { x0: 0, y0: 0, x1: img.width, y1: img.hei
 
   const hist = new Uint32Array(256);
   let count = 0;
-  for (const i of inRegion) if (!lit || lit[i]) { hist[val[i]]++; count++; }
+  for (const i of inRegion) if (!lit || lit[i]) { hist[Math.round(val[i])]++; count++; }
   const pct = (p) => {
     let acc = 0;
     for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= p * count) return v; }

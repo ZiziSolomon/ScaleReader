@@ -64,7 +64,8 @@ export const DEFAULT_CAL = Object.freeze({
   digitWidth: 0.6,    // glyph width as a fraction of the digit pitch (rest is gap)
   skew: 0,            // italic lean: top shifted right by this many glyph widths
   threshold: 0.35,    // share of the strongest dip a segment must reach (real LCDs: faint strokes ~0.5, unlit <0.2)
-  minContrast: 20,    // the strongest dip must be at least this (0-255), or unreadable
+  mix: [1, 1, 1],     // colour channel weights for brightness (chooseMix drops clipped ones)
+  minContrast: 12,    // the strongest dip must be at least this (0-255), or unreadable
   margin: 0.1,        // a segment this close to the threshold is "unclear"
 });
 
@@ -123,24 +124,51 @@ export function geometry(cal, w, h) {
  * pixel, which is what makes calibration (thousands of trial boxes on one
  * frame) fast. recognise() and calibrate() call it themselves if needed.
  */
-export function prepare(img) {
-  if (img.sat) return img;
+export function prepare(img, mix) {
+  mix = mix ?? img.mix ?? [1, 1, 1];
+  if (img.sat && img.mix && img.mix.every((m, k) => m === mix[k])) return img;
   const { width: w, height: h, data } = img;
   const ch = img.channels ?? 4;
+  const wsum = mix[0] + mix[1] + mix[2] || 1;
   const sat = new Float64Array((w + 1) * (h + 1));
   for (let y = 0; y < h; y++) {
     let row = 0;
     for (let x = 0; x < w; x++) {
       const k = (y * w + x) * ch;
-      // Brightest channel, not perceived luminance: a deep blue backlight has
-      // almost no "luminance" (blue counts 11%), but dark segments are dark in
-      // every channel, so max(R,G,B) keeps the contrast for any backlight colour.
-      row += ch === 1 ? data[k] : Math.max(data[k], data[k + 1], data[k + 2]);
+      // A weighted average of the channels, not perceived luminance (which
+      // counts blue at 11%, so a deep blue backlight has almost none) and not
+      // the brightest channel. On a real phone blue was clipped at ~250 for
+      // backlight and digits alike, and only green showed the digits; mix
+      // (from chooseMix) leaves clipped channels out.
+      row += ch === 1 ? data[k] : (mix[0] * data[k] + mix[1] * data[k + 1] + mix[2] * data[k + 2]) / wsum;
       sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + row;
     }
   }
   // Keep the raw pixels too: findPanel() needs colour.
-  return { width: w, height: h, sat, data, channels: ch };
+  return { width: w, height: h, sat, data, channels: ch, mix };
+}
+
+/**
+ * Which colour channels carry information over the display? A channel that
+ * is near 255 over most of the area (the camera clipped it) can't tell a
+ * segment from the backlight, and averaging it in only dilutes the contrast.
+ * quad: frame fractions. Returns weights [r, g, b] (1 = use, 0 = leave out).
+ */
+export function chooseMix(img, quad) {
+  const ch = img.channels ?? 4;
+  if (ch === 1) return [1, 1, 1];
+  const xs = quad.map(([x]) => x * img.width), ys = quad.map(([, y]) => y * img.height);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(img.width, Math.ceil(Math.max(...xs)));
+  const y0 = Math.max(0, Math.floor(Math.min(...ys))), y1 = Math.min(img.height, Math.ceil(Math.max(...ys)));
+  const vals = [[], [], []];
+  const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / 4000)));
+  for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
+    const k = (y * img.width + x) * ch;
+    for (let c = 0; c < 3; c++) vals[c].push(img.data[k + c]);
+  }
+  if (!vals[0].length) return [1, 1, 1];
+  const mix = vals.map((v) => { v.sort((a, b) => a - b); return v[Math.floor(v.length * 0.5)] >= 245 ? 0 : 1; });
+  return mix.some((m) => m) ? mix : [1, 1, 1];
 }
 
 /** Mean of a (2r+1)^2 patch, clipped to the frame. NaN if the centre is off the frame. */
@@ -194,7 +222,7 @@ const median = (xs) => {
  * threshold is too close to call.
  */
 function measure(img, cal) {
-  img = prepare(img);
+  img = prepare(img, cal.mix ?? DEFAULT_CAL.mix);
   const { lines, r, cal: c } = geometry(cal, img.width, img.height);
   for (const l of lines) {
     Object.assign(l, scan(img, l, r));
@@ -208,7 +236,18 @@ function measure(img, cal) {
   // real segments: it squashes every score towards the threshold.
   const inner = lines.filter((l) => l.at == null || (l.at > 0.15 && l.at < 0.85));
   const strongest = (inner.length ? inner : lines).reduce((best, l) => (l.rel > best.rel ? l : best));
-  for (const l of lines) l.score = l.rel / Math.max(strongest.rel, 1e-9);
+  // Each digit's segments are scored against that digit's own darkest
+  // stroke: viewed at an angle, an LCD's digits fade from one end to the
+  // other (half as dark, on a real phone). Only a digit that clearly has
+  // strokes (0.4 of the frame's strongest) is judged on its own; a fainter
+  // one (a blank position) is judged against the frame, so smudges stay off.
+  const ref = new Map();
+  for (const l of inner) if (l.kind === 'seg') ref.set(l.digit, Math.max(ref.get(l.digit) ?? 0, l.rel));
+  for (const l of lines) {
+    const mine = ref.get(l.digit) ?? 0;
+    const own = l.kind === 'seg' && mine >= strongest.rel * 0.4 ? mine : strongest.rel;
+    l.score = l.rel / Math.max(own, 1e-9);
+  }
   // A decimal point is a much smaller mark than a segment, so it dips less.
   // Judge points against the strongest point in the frame instead (displays
   // like this light at most one), with a floor so a frame with no point at
@@ -374,8 +413,8 @@ export function expectedMasks(text, n) {
 const GOOD_ENOUGH = 0.3;  // calibration objective at which every line is comfortably clear
 
 export function calibrate(img, cal, expected, { starts } = {}) {
-  img = prepare(img);
   const start = { ...DEFAULT_CAL, ...cal, quad: cal.quad.map((p) => [...p]) };
+  img = prepare(img, start.mix);
   const want = expectedMasks(expected, positions(start));
   if (!want) return { ok: false, cal: start, margin: -Infinity, result: null, reason: 'That reading has more digits than the box' };
 
@@ -579,7 +618,7 @@ export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
     const dpx = [0, 1, 2, 3].map((j) => P[(k + j) % 4]);
     if (dist(dpx[0], dpx[1]) < dist(dpx[1], dpx[2])) continue;   // digits run along the long side
     const quad = layout.panelUV.map(([u, v]) => lerp(lerp(disp[0], disp[1], u), lerp(disp[3], disp[2], u), v));
-    const start = { quad, digits: layout.digits, hidden: layout.hidden, digitWidth: layout.digitWidth, skew: layout.skew };
+    const start = { quad, mix: chooseMix(img, panel.quad), digits: layout.digits, hidden: layout.hidden, digitWidth: layout.digitWidth, skew: layout.skew };
     const r = calibrate(img, start, expected, { starts: [[layout.digitWidth, layout.skew]] });
     const cand = { ...r, panel: disp };
     if (!best || (cand.ok && !best.ok) || (cand.ok === best.ok && cand.margin > best.margin)) best = cand;
