@@ -9,7 +9,7 @@
 import http from 'node:http';
 import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
@@ -53,6 +53,20 @@ export function createApp(options = {}) {
   for (const name of readdirSync(pub)) {
     const ext = path.extname(name);
     if (TYPES[ext]) files.set('/' + name, { body: readFileSync(path.join(pub, name)), type: TYPES[ext] });
+  }
+  // Cache busting: every page and script refers to the others with ?v=<a
+  // hash of all the files>, so after a deploy a phone can't keep running a
+  // cached old script (it did: plain no-cache wasn't enough on Android).
+  const hash = createHash('sha256');
+  for (const [name, f] of [...files].sort()) hash.update(name).update(f.body);
+  const version = hash.digest('hex').slice(0, 8);
+  for (const [name, f] of files) {
+    if (!/\.(html|js)$/.test(name)) continue;
+    const text = f.body.toString('utf8')
+      .replace(/(src|href)="\/([\w.-]+\.(?:js|css))"/g, `$1="/$2?v=${version}"`)
+      .replace(/from '\.\/([\w.-]+\.js)'/g, `from './$1?v=${version}'`)
+      .replaceAll('__VERSION__', version);
+    f.body = Buffer.from(text, 'utf8');
   }
   files.set('/', files.get('/index.html'));
   files.set('/view', files.get('/view.html'));
@@ -227,6 +241,7 @@ export function createApp(options = {}) {
       },
       cal: body.cal && typeof body.cal === 'object' ? body.cal : null,
       workWidth: Number.isFinite(body.workWidth) ? body.workWidth : null,
+      version: typeof body.version === 'string' && /^[0-9a-f]{8}$/.test(body.version) ? body.version : null,
     };
     const notesJson = JSON.stringify(notes, null, 1);
     if (notesJson.length > 20000) return send(res, 400, { error: 'Notes too long' });
@@ -274,7 +289,11 @@ export function createApp(options = {}) {
     if (req.method === 'GET' || req.method === 'HEAD') {
       const file = files.get(p) ?? (/^\/v\/[A-Za-z0-9]{6}$/.test(p) ? files.get('/view.html') : undefined);
       if (file) {
-        res.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': 'no-cache' });
+        // Pages are never cached; a script or style requested with the current
+        // version can be kept as long as the browser likes.
+        const cache = file.type.startsWith('text/html') ? 'no-store'
+          : url.searchParams.get('v') === version ? 'public, max-age=31536000, immutable' : 'no-cache';
+        res.writeHead(200, { 'Content-Type': file.type, 'Cache-Control': cache });
         return res.end(req.method === 'HEAD' ? undefined : file.body);
       }
     }
@@ -317,7 +336,7 @@ export function createApp(options = {}) {
   sweeper.unref();
   server.on('close', () => clearInterval(sweeper));
 
-  return { server, rooms, sweep, closeRoom };
+  return { server, rooms, sweep, closeRoom, version };
 }
 
 // Run directly: node server.mjs  (PORT and HOST from the environment)

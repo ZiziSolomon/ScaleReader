@@ -531,7 +531,7 @@ async function sendFrame() {
         jpeg: fullCanvas.toDataURL('image/jpeg', 0.92),
         label: $('recLabel').value.trim(),
         read: { state: lastState, text: r.text ?? null, reason: r.reason ?? '' },
-        cal, workWidth: MAX_WORK_WIDTH,
+        cal, workWidth: MAX_WORK_WIDTH, version: document.querySelector('meta[name=sr-version]')?.content,
       }),
     });
     const b = await res.json().catch(() => ({}));

@@ -253,3 +253,15 @@ test('recorded frames are saved with their notes, only by the phone, within limi
   const second = JSON.parse(rd(join(dir, sub, files.filter((f) => f.endsWith('.json'))[1])));
   assert.equal(second.label, '', 'odd labels are dropped');
 });
+
+test('pages point at versioned scripts, so a deploy cannot leave a phone on old code', async () => {
+  const page = await (await fetch(base + '/')).text();
+  const v = app.version;
+  assert.match(v, /^[0-9a-f]{8}$/);
+  assert.ok(page.includes(`src="/phone.js?v=${v}"`), 'script tag versioned');
+  assert.ok(page.includes(`version ${v}`), 'version shown');
+  const res = await fetch(`${base}/phone.js?v=${v}`);
+  assert.match(res.headers.get('cache-control'), /immutable/);
+  assert.ok((await res.text()).includes(`from './recognise.js?v=${v}'`), 'imports versioned');
+  assert.equal((await fetch(base + '/')).headers.get('cache-control'), 'no-store');
+});
