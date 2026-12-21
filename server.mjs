@@ -34,7 +34,7 @@ const DEFAULTS = {
   // Only readable on the server's disk (no download route).
   recordDir: null,
   maxFrameBody: 3 * 1024 * 1024,    // one JPEG frame as a data URL, plus notes
-  framesPerRoom: 60,
+  framesPerRoom: 300,              // codes last all day now; the 300 MB cap protects the disk
   frameGapMs: 1500,
   recordCapBytes: 300 * 1024 * 1024,
   recordKeepMs: 7 * 24 * 60 * 60 * 1000,

@@ -141,8 +141,10 @@ function renderCrop(maxWidth = 320) {
   const W = video.videoWidth, H = video.videoHeight;
   let [tl, tr, br, bl] = cal.quad.map(([x, y]) => [x * W, y * H]);
   const along = [(tr[0] - tl[0] + br[0] - bl[0]) / 2, (tr[1] - tl[1] + br[1] - bl[1]) / 2];
-  // Stretch the left edge over the hidden positions (one digit pitch each).
-  const ext = (cal.hidden ?? 0) / (cal.digits - 1 + cal.digitWidth);
+  // Stretch the left edge over the hidden positions (one digit pitch each)
+  // and, when the display has one, the minus sign further left.
+  const leftPitches = (cal.hidden ?? 0) + (cal.sign != null ? Math.max(0, -cal.sign) + 0.3 : 0);
+  const ext = leftPitches / (cal.digits - 1 + cal.digitWidth);
   tl = [tl[0] - along[0] * ext, tl[1] - along[1] * ext];
   bl = [bl[0] - along[0] * ext, bl[1] - along[1] * ext];
   const len = Math.hypot(...along) * (1 + ext);
