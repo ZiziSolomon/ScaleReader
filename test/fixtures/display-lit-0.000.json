@@ -1,0 +1,11 @@
+{
+ "width": 260,
+ "height": 640,
+ "source": "test/fixtures/display-lit-0.000.png",
+ "crop": [
+  440,
+  360,
+  700,
+  1000
+ ]
+}

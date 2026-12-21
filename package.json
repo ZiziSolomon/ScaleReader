@@ -1,0 +1,11 @@
+{
+  "name": "scalereader",
+  "private": true,
+  "type": "module",
+  "description": "Read a scale's seven-segment display with a phone camera and show it live on a laptop.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
