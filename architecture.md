@@ -7,7 +7,7 @@ USB device or COM port appears), so the camera is the only way in.
 ```
 phone browser ──HTTPS :8443, POST /api/room/CODE/reading──▶ local.mjs + server.mjs ──SSE /events──▶ laptop browser
  camera → recognise.js                                     on the laptop: rooms + logs     live number, shared log, CSV
-                                                           on disk (%LOCALAPPDATA%)       (http://localhost:8080)
+                                                           on disk (%LOCALAPPDATA%)       (http://localhost:8744)
 ```
 
 Runs on the laptop, reachable only on the home network (since 21.xii; it was

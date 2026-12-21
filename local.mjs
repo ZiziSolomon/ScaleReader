@@ -7,7 +7,7 @@
 //   camera on HTTPS pages, so the laptop makes itself a certificate the first
 //   time (with openssl, which comes with Git for Windows). It isn't signed by
 //   anyone the phone trusts, hence Chrome's "not private" warning, once.
-// - This laptop opens http://localhost:8080 (plain HTTP is fine on localhost,
+// - This laptop opens http://localhost:8744 (plain HTTP is fine on localhost,
 //   and that port only answers this laptop).
 // - Codes, logs and test recordings are kept in %LOCALAPPDATA%\ScaleReader.
 import os from 'node:os';
@@ -19,7 +19,7 @@ import { createApp } from './server.mjs';
 
 const DATA = process.env.SCALEREADER_DATA || path.join(process.env.LOCALAPPDATA || os.homedir(), 'ScaleReader');
 const PHONE_PORT = Number(process.env.PHONE_PORT || 8443);
-const LAPTOP_PORT = Number(process.env.LAPTOP_PORT || 8080);
+const LAPTOP_PORT = Number(process.env.LAPTOP_PORT || 8744);
 
 // Home-network IPv4 addresses (10.x, 172.16-31.x, 192.168.x): what the phone can reach.
 function lanAddresses() {
