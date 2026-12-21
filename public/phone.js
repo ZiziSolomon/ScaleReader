@@ -421,6 +421,11 @@ $('auto').addEventListener('click', () => {
     } else if (performance.now() < until) {
       showCalStatus(`Looking for the display… (try ${tries})`, '');
       return setTimeout(attempt, 50);
+    } else if (r.result?.ok && r.result.text !== expected) {
+      // It found the display and read something else. Don't accept that
+      // unchecked; offer it, so a person confirms it against the scale.
+      $('expected').value = r.result.text;
+      showCalStatus(`It reads ${r.result.text}, not ${expected}. If the scale shows ${r.result.text}, tap Set up automatically again.`, 'bad');
     } else {
       showCalStatus(r.reason, 'bad');
     }
