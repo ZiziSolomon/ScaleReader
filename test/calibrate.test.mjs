@@ -162,3 +162,30 @@ test('phone recording: set up on zero, then read other weights and the minus sig
     assert.equal(r.text, meta.frames[name], `${name}: ${r.reason}`);
   }
 });
+
+test('tracking: the box follows the display when the phone shifts', async () => {
+  const { track } = await import('../public/recognise.js');
+  const meta = JSON.parse(readFileSync(new URL('./fixtures/phone-seq.json', import.meta.url)));
+  const raw = readFileSync(new URL('./fixtures/phone-seq-05.rgb', import.meta.url));
+  const W = meta.width, H = meta.height, n = W * H;
+  // The same frame, and a copy shifted 12 px right and 8 px down.
+  const frame = (dx, dy) => {
+    const data = new Uint8ClampedArray(n * 4).fill(40);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const sx = x - dx, sy = y - dy;
+      if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+      const i = sy * W + sx;
+      data.set([raw[3 * i], raw[3 * i + 1], raw[3 * i + 2], 255], 4 * (y * W + x));
+    }
+    return { width: W, height: H, data, channels: 4 };
+  };
+  const a = autoCalibrate(frame(0, 0), '0.000');
+  assert.equal(a.ok, true, a.reason);
+  assert.ok(a.cal.track, 'auto set-up remembers the panel');
+  const shifted = frame(12, 8);
+  assert.notEqual(recognise(shifted, a.cal).text, '0.000', 'without tracking the old box misses');
+  const moved = track(shifted, a.cal);
+  const dx = (moved.quad[0][0] - a.cal.quad[0][0]) * W, dy = (moved.quad[0][1] - a.cal.quad[0][1]) * H;
+  assert.ok(Math.abs(dx - 12) < 4 && Math.abs(dy - 8) < 4, `moved ${dx.toFixed(1)}, ${dy.toFixed(1)}`);
+  assert.equal(recognise(shifted, moved).text, '0.000');
+});

@@ -1,5 +1,5 @@
 // Phone page: camera -> recogniser -> relay. See architecture.md.
-import { DEFAULT_CAL, recognise, calibrate, autoCalibrate, chooseMix, prepare, StabilityTracker } from './recognise.js';
+import { DEFAULT_CAL, recognise, calibrate, autoCalibrate, chooseMix, prepare, track as followDisplay, StabilityTracker } from './recognise.js';
 import { enhance } from './enhance.js';
 
 const $ = (id) => document.getElementById(id);
@@ -20,7 +20,7 @@ function loadCal() {
     // Keep only what set-up decided; thresholds come from the current code,
     // so a fix to them reaches phones that set up before it.
     if (c && Array.isArray(c.quad) && c.quad.length === 4) {
-      const keep = ['quad', 'digits', 'hidden', 'digitWidth', 'skew', 'mix', 'calibrated'];
+      const keep = ['quad', 'digits', 'hidden', 'digitWidth', 'skew', 'mix', 'sign', 'dpAfter', 'track', 'calibrated'];
       return { ...DEFAULT_CAL, ...Object.fromEntries(keep.filter((k) => k in c).map((k) => [k, c[k]])) };
     }
   } catch { /* fall through */ }
@@ -239,10 +239,17 @@ function grabFrame() {
   return prepare({ width: w, height: h, data: id.data, channels: 4 }, cal.mix);
 }
 
-let lastPreview = 0, lastState = null;
+let lastPreview = 0, lastState = null, lastTrack = 0, lastTrackSave = 0;
 function tick() {
   if (video.readyState >= 2 && video.videoWidth) {
     const frame = grabFrame();
+    // Follow the display if the phone shifts (auto set-up only): twice a
+    // second is plenty, and finding the panel costs more than reading.
+    if (cal.track && performance.now() - lastTrack > 500) {
+      lastTrack = performance.now();
+      const moved = followDisplay(frame, cal);
+      if (moved !== cal) { cal = moved; if (performance.now() - lastTrackSave > 5000) { lastTrackSave = performance.now(); saveCal(); } }
+    }
     lastResult = recognise(frame, cal);
     const st = tracker.update(lastResult, performance.now());
     lastState = st.state;
@@ -369,6 +376,7 @@ const endDrag = () => {
   if (!drag) return;
   drag = null;
   cal.calibrated = false;
+  delete cal.track;            // placed by hand: don't let tracking move it
   saveCal();
   tracker.reset();
   showCalStatus('Box moved: tap Calibrate.', '');
@@ -435,6 +443,7 @@ $('calibrate').addEventListener('click', () => {
       const r = calibrate(frame, { ...cal, mix: chooseMix(frame, cal.quad) }, expected);
       if (r.ok) {
         cal = { ...r.cal, calibrated: true };
+        delete cal.track;      // set up by hand: tracking is for auto set-up
         saveCal();
         tracker.reset();
         showCalStatus(`Calibrated: reads ${r.result.text}. Slack ${(r.margin * 100).toFixed(0)}% (more is better).`, 'good');
@@ -473,6 +482,7 @@ $('hidden').addEventListener('change', () => {
 $('rotate').addEventListener('click', () => {
   cal.quad = [cal.quad[3], cal.quad[0], cal.quad[1], cal.quad[2]];
   cal.calibrated = false;
+  delete cal.track;
   saveCal();
   showCalStatus('Corners rotated: tap Calibrate.', '');
   draw();

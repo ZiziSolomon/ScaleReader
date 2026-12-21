@@ -580,7 +580,13 @@ export function calibrate(img, cal, expected, { starts, keepShape = false, leash
   const ok = results.every((r, f) => r.ok && r.text === texts[f]);
   // Report the worst line's distance from the threshold: how much slack the
   // calibration has before glare or a nudge makes something unclear.
-  const margin = Math.min(...results.flatMap((r) => r.lines.map((l) => l.margin ?? 0)));
+  // Digits are decided as wholes, so the closest call is the smallest gap
+  // between a digit's best pattern and its runner-up (and the minus sign's
+  // distance from its threshold).
+  const margin = Math.min(...results.flatMap((r) => [
+    ...(r.digits ?? []).map((d) => d.margin ?? 0),
+    ...r.lines.filter((l) => l.kind === 'sign').map((l) => l.margin),
+  ]));
   const result = results.find((r, f) => !(r.ok && r.text === texts[f])) ?? results[0];
   return { ok, cal: best, margin, result, results };
 }
@@ -730,8 +736,67 @@ export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
   }
   }
   if (!best) return { ok: false, reason: 'The blue area found is not display-shaped. Get the whole display in view.' };
+  if (best.ok) best.cal = { ...best.cal, track: trackingFor(best.cal, best.panel) };
   if (!best.ok) {
     best.reason = `Found the display but couldn't read ${expected} on it (${best.result?.reason ?? best.result?.text ?? 'no reading'}). Check it shows ${expected}, hold the phone steadier or closer.`;
   }
   return best;
+}
+
+// ---------- tracking: keep the box on the display when the phone shifts ----------
+
+/** Where pt sits in quad P's own (u, v) coordinates: the inverse of lerp-of-lerps. */
+function inverseBilinear(P, pt) {
+  const map = (u, v) => lerp(lerp(P[0], P[1], u), lerp(P[3], P[2], u), v);
+  let u = 0.5, v = 0.5;
+  for (let it = 0; it < 30; it++) {
+    const m = map(u, v), e = 1e-4;
+    const du = map(u + e, v), dv = map(u, v + e);
+    const a = (du[0] - m[0]) / e, b = (dv[0] - m[0]) / e, c = (du[1] - m[1]) / e, d = (dv[1] - m[1]) / e;
+    const det = a * d - b * c;
+    if (!det) break;
+    const rx = pt[0] - m[0], ry = pt[1] - m[1];
+    u += (d * rx - b * ry) / det;
+    v += (-c * rx + a * ry) / det;
+  }
+  return [u, v];
+}
+
+/** Remember the box relative to the lit panel it was set up on. */
+export function trackingFor(cal, panel) {
+  return { panel, uv: cal.quad.map((p) => inverseBilinear(panel, p)) };
+}
+
+/**
+ * Move the box with the display. Finds the lit panel again (it is large and
+ * easy to find, unlike the digits) and re-places the box at the same spot
+ * within it. Only a panel near the last one and of a similar size counts,
+ * so a blue box elsewhere in view can't drag it away. Unlit display or no
+ * match: the box stays where it was. Coordinates are frame fractions, so a
+ * frame of any size works. Returns a new cal, or the same one.
+ */
+export function track(img, cal, { maxMove = 0.15 } = {}) {
+  const t = cal.track;
+  if (!t) return cal;
+  const prev = t.panel;
+  const centre = (q) => q.reduce((m, [x, y]) => [m[0] + x / 4, m[1] + y / 4], [0, 0]);
+  const size = (q) => Math.hypot(q[0][0] - q[2][0], q[0][1] - q[2][1]);
+  const pc = centre(prev), ps = size(prev);
+  let best = null;
+  for (const cand of findPanels(img)) {
+    // Corner order: the rotation of this quad closest to the last panel.
+    let q = null, err = Infinity;
+    for (let k = 0; k < 4; k++) {
+      const r = [0, 1, 2, 3].map((j) => cand.quad[(k + j) % 4]);
+      const e = r.reduce((s, p, j) => s + Math.hypot(p[0] - prev[j][0], p[1] - prev[j][1]), 0);
+      if (e < err) { err = e; q = r; }
+    }
+    const moved = Math.hypot(centre(q)[0] - pc[0], centre(q)[1] - pc[1]);
+    const ratio = size(q) / ps;
+    if (moved > maxMove || ratio < 0.8 || ratio > 1.25) continue;
+    if (!best || err < best.err) best = { q, err };
+  }
+  if (!best) return cal;
+  const quad = t.uv.map(([u, v]) => lerp(lerp(best.q[0], best.q[1], u), lerp(best.q[3], best.q[2], u), v));
+  return { ...cal, quad, track: { ...t, panel: best.q } };
 }
