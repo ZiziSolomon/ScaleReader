@@ -36,8 +36,11 @@
       </div>
     </div>
     <figure class="crop">
-      <img id="crop" alt="What the phone's camera sees" hidden>
-      <figcaption>Phone's view (every 2 s) — check it matches.</figcaption>
+      <div class="pair-imgs">
+        <canvas id="cropEnhanced" aria-label="High-contrast view of the digits" hidden></canvas>
+        <img id="crop" alt="What the phone's camera sees" hidden>
+      </div>
+      <figcaption>The digits in high contrast, and the phone's photo (every 2 s): check they match.</figcaption>
     </figure>
   </section>
 

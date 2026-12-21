@@ -26,9 +26,9 @@ export const SEG = { a: 1, b: 2, c: 4, d: 8, e: 16, f: 32, g: 64 };
 // The third number is where along the line the stroke's centre should be
 // (0 = start, 1 = end); calibration uses it to centre the grid precisely.
 const SCANS = {
-  a: [[0.5, -0.08], [0.5, 0.24], 0.44],
+  a: [[0.5, -0.05], [0.5, 0.24], 0.38],
   g: [[0.5, 0.32], [0.5, 0.68], 0.5],
-  d: [[0.5, 0.76], [0.5, 1.08], 0.56],
+  d: [[0.5, 0.76], [0.5, 1.05], 0.62],
   f: [[-0.15, 0.27], [0.38, 0.27], 0.47],
   b: [[0.62, 0.27], [1.15, 0.27], 0.53],
   e: [[-0.15, 0.73], [0.38, 0.73], 0.47],
@@ -63,7 +63,7 @@ export const DEFAULT_CAL = Object.freeze({
                       // digit): you can't drag a corner onto a digit you can't see
   digitWidth: 0.6,    // glyph width as a fraction of the digit pitch (rest is gap)
   skew: 0,            // italic lean: top shifted right by this many glyph widths
-  threshold: 0.45,    // share of the strongest segment's dip a segment must reach
+  threshold: 0.35,    // share of the strongest dip a segment must reach (real LCDs: faint strokes ~0.5, unlit <0.2)
   minContrast: 20,    // the strongest dip must be at least this (0-255), or unreadable
   margin: 0.1,        // a segment this close to the threshold is "unclear"
 });
@@ -102,10 +102,12 @@ export function geometry(cal, w, h) {
       // Decimal point: a small band across the gap after this digit, around the
       // baseline (three parallel lines, read as one), because where the dot
       // sits vertically varies between displays.
-      const gapEnd = 1 / dw;   // where the next glyph starts, in glyph widths
+      // Only the middle half of the gap: the digits lean, so near the baseline
+      // the edges of the gap touch the neighbouring digits' strokes.
+      const gap = 1 / dw - 1;  // gap width, in glyph widths
       lines.push({
         kind: 'dp', digit: k,
-        bands: [0.86, 0.95, 1.04].map((gy) => [at(i, 1.04, gy), at(i, gapEnd - 0.04, gy)]),
+        bands: [0.86, 0.93, 1.0].map((gy) => [at(i, 1 + gap * 0.25, gy), at(i, 1 + gap * 0.75, gy)]),
       });
     }
   }
@@ -137,7 +139,8 @@ export function prepare(img) {
       sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + row;
     }
   }
-  return { width: w, height: h, sat };
+  // Keep the raw pixels too: findPanel() needs colour.
+  return { width: w, height: h, sat, data, channels: ch };
 }
 
 /** Mean of a (2r+1)^2 patch, clipped to the frame. NaN if the centre is off the frame. */
@@ -151,10 +154,18 @@ function patch(img, x, y, r) {
   return (s[y1 * W + x1] - s[y0 * W + x1] - s[y1 * W + x0] + s[y0 * W + x0]) / ((x1 - x0) * (y1 - y0));
 }
 
-/** Walk a line (or each line of a band); return the brightest and darkest patch values. */
+/**
+ * Walk a line (or each line of a band). hi = its brightest patch (the local
+ * background); lo = its darkest patch *away from the ends*, and at = where
+ * that was (0..1). The ends still count as background but can never supply
+ * the dip: whatever is beyond a digit (the display's dark bezel, the next
+ * digit's stroke) mustn't make a segment look lit.
+ */
+const END = 0.08;
 function scan(img, line, r) {
   if (line.bands) {
-    const parts = line.bands.map(([p0, p1]) => scan(img, { p0, p1 }, r));
+    // Decimal-point bands sit in the middle of a gap already: use all of them.
+    const parts = line.bands.map(([p0, p1]) => scan(img, { p0, p1, whole: true }, r));
     return { hi: Math.max(...parts.map((q) => q.hi)), lo: Math.min(...parts.map((q) => q.lo)) };
   }
   const [x0, y0] = line.p0, [x1, y1] = line.p1;
@@ -164,7 +175,8 @@ function scan(img, line, r) {
     const v = patch(img, x0 + (x1 - x0) * s / steps, y0 + (y1 - y0) * s / steps, r);
     if (Number.isNaN(v)) return { hi: NaN, lo: NaN };
     if (v > hi) hi = v;
-    if (v < lo) { lo = v; at = s / steps; }
+    const t = s / steps;
+    if (v < lo && (line.whole || (t >= END && t <= 1 - END))) { lo = v; at = t; }
   }
   return { hi, lo, at };  // at: where along the line the darkest point was
 }
@@ -190,11 +202,28 @@ function measure(img, cal) {
     l.rel = l.dip / Math.max(1, l.hi);         // relative to local background
   }
   if (lines.some((l) => Number.isNaN(l.hi))) return { inside: false, lines, cal: c };
-  const strongest = lines.reduce((best, l) => (l.rel > best.rel ? l : best));
+  // The reference dip: the deepest one whose darkest point is *inside* its
+  // line. A minimum at the very end of a line comes from something beyond the
+  // digit (the display's dark bezel, say) and mustn't set the scale for the
+  // real segments: it squashes every score towards the threshold.
+  const inner = lines.filter((l) => l.at == null || (l.at > 0.15 && l.at < 0.85));
+  const strongest = (inner.length ? inner : lines).reduce((best, l) => (l.rel > best.rel ? l : best));
+  for (const l of lines) l.score = l.rel / Math.max(strongest.rel, 1e-9);
+  // A decimal point is a much smaller mark than a segment, so it dips less.
+  // Judge points against the strongest point in the frame instead (displays
+  // like this light at most one), with a floor so a frame with no point at
+  // all doesn't promote a faint smudge.
+  const dpRef = Math.max(0, ...lines.filter((l) => l.kind === 'dp').map((l) => l.score));
+  const dpThr = Math.min(c.threshold, Math.max(0.25, dpRef / 2));
   for (const l of lines) {
-    l.score = l.rel / Math.max(strongest.rel, 1e-9);
-    l.on = l.score > c.threshold;
-    l.margin = Math.abs(l.score - c.threshold);
+    l.thr = l.kind === 'dp' ? dpThr : c.threshold;
+    l.on = l.score > l.thr;
+    l.margin = Math.abs(l.score - l.thr);
+    // A lit segment's darkest point should be inside its line, where the
+    // stroke is. A dip at the very end may be a *neighbouring* stroke (a box
+    // slid sideways makes a 0's edge look like a 1), so it can't count.
+    l.edge = l.kind === 'seg' && l.on && (l.at < 0.15 || l.at > 0.85);
+    if (l.edge) l.margin = 0;
   }
   return {
     inside: true, lines, cal: c,
@@ -344,7 +373,7 @@ export function expectedMasks(text, n) {
  */
 const GOOD_ENOUGH = 0.3;  // calibration objective at which every line is comfortably clear
 
-export function calibrate(img, cal, expected) {
+export function calibrate(img, cal, expected, { starts } = {}) {
   img = prepare(img);
   const start = { ...DEFAULT_CAL, ...cal, quad: cal.quad.map((p) => [...p]) };
   const want = expectedMasks(expected, positions(start));
@@ -352,12 +381,21 @@ export function calibrate(img, cal, expected) {
 
   // Worst line's margin (signed: negative = on the wrong side), plus a little of
   // the average so the search has a slope to follow before the worst improves.
+  // The box may only move so far from where it started. Without a leash the
+  // search can contort the box until a 0 reads as the expected 1: knowing the
+  // answer doesn't help if the fit is free to manufacture it.
+  const px = (q) => q.map(([x, y]) => [x * img.width, y * img.height]);
+  const startPx = px(start.quad);
+  const side = Math.max(...startPx.map((p, i) => Math.hypot(p[0] - startPx[(i + 1) % 4][0], p[1] - startPx[(i + 1) % 4][1])));
+  const leash = 0.2 * side;
   const objective = (c) => {
+    if (px(c.quad).some((p, i) => Math.hypot(p[0] - startPx[i][0], p[1] - startPx[i][1]) > leash)) return -Infinity;
     const m = measure(img, c);
     if (!m.inside) return -Infinity;
     const margins = m.lines.map((l) => {
       const on = l.kind === 'dp' ? want[l.digit].dp : !!(want[l.digit].mask & SEG[l.seg]);
-      return on ? l.score - c.threshold : c.threshold - l.score;
+      if (on && l.edge) return -0.1;           // lit only at its end: not convincing
+      return on ? l.score - l.thr : l.thr - l.score;
     });
     // Tie-breaker: on lines that should be on, the darkest point should sit at
     // the stroke's expected centre. Without this the fit is under-determined:
@@ -390,17 +428,19 @@ export function calibrate(img, cal, expected) {
       shift([3, 2], v, s), shift([3, 2], v, -s),                    // taller / shorter (bottom)
       shift([0, 1], v, -s), shift([0, 1], v, s),                    // taller / shorter (top)
       ...[0, 1, 2, 3].flatMap((i) => [shift([i], u, s), shift([i], u, -s), shift([i], v, s), shift([i], v, -s)]),
-      (q) => { q.digitWidth = Math.min(0.9, q.digitWidth + 0.04 * k); },
-      (q) => { q.digitWidth = Math.max(0.35, q.digitWidth - 0.04 * k); },
+      (q) => { q.digitWidth = Math.min(0.85, q.digitWidth + 0.04 * k); },
+      (q) => { q.digitWidth = Math.max(0.45, q.digitWidth - 0.04 * k); },
       (q) => { q.skew = Math.min(0.4, q.skew + 0.06 * k); },
       (q) => { q.skew = Math.max(-0.4, q.skew - 0.06 * k); },
     ];
   };
 
-  // A few starting guesses for the two settings people can't judge by eye.
+  // A few starting guesses for the two settings people can't judge by eye
+  // (or just the known ones, when the caller has them).
+  starts ??= [0.5, 0.6, 0.7].flatMap((dw) => [-0.1, 0, 0.1, 0.2].map((sk) => [dw, sk]));
   let best = null, bestScore = -Infinity;
-  for (const digitWidth of [0.5, 0.6, 0.7]) {
-    for (const skew of [-0.1, 0, 0.1, 0.2]) {
+  for (const [digitWidth, skew] of starts) {
+    {
       let c = clone({ ...start, digitWidth, skew });
       let sc = objective(c);
       for (const k of [2, 1, 0.5, 0.25]) {
@@ -423,4 +463,130 @@ export function calibrate(img, cal, expected) {
   // calibration has before glare or a nudge makes something unclear.
   const margin = Math.min(...result.lines.map((l) => l.margin ?? 0));
   return { ok, cal: best, margin, result };
+}
+
+/**
+ * Find the lit display panel: the largest strongly-blue region in the frame.
+ * "Blueness" is blue minus the larger of red and green, so a bright blue
+ * backlight scores high while white, grey and chrome score near zero, and a
+ * paler blue object (the scale's box) scores much lower than the panel.
+ * Works on a downscaled grid for speed. Returns the region's four corners as
+ * frame fractions (in no particular display order) and its pixel area, or
+ * null if nothing plausible is found.
+ * img: RGBA { width, height, data } (a camera frame, not prepare()d).
+ */
+export function findPanel(img, { gridWidth = 320 } = {}) {
+  const step = Math.max(1, Math.floor(img.width / gridWidth));
+  const gw = Math.floor(img.width / step), gh = Math.floor(img.height / step);
+  const blue = new Float32Array(gw * gh);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      const k = ((y * step) * img.width + x * step) * 4;
+      const d = img.data;
+      blue[y * gw + x] = d[k + 2] - Math.max(d[k], d[k + 1]);
+    }
+  }
+  // Threshold relative to the bluest pixels in view (99.5th percentile), so it
+  // doesn't depend on exposure.
+  const sorted = Float32Array.from(blue).sort();
+  const top = sorted[Math.floor(sorted.length * 0.995)];
+  if (top < 60) return null;                      // nothing vividly blue in view
+  const thr = top * 0.65;
+
+  // Largest 4-connected component above the threshold.
+  const label = new Int32Array(gw * gh);
+  let best = null, next = 0;
+  const stack = [];
+  for (let s = 0; s < gw * gh; s++) {
+    if (label[s] || blue[s] < thr) continue;
+    next++;
+    const comp = { n: 0, pts: [] };
+    label[s] = next;
+    stack.push(s);
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % gw, y = (p - x) / gw;
+      comp.n++;
+      comp.pts.push(x, y);
+      for (const q of [x > 0 ? p - 1 : -1, x < gw - 1 ? p + 1 : -1, y > 0 ? p - gw : -1, y < gh - 1 ? p + gw : -1]) {
+        if (q >= 0 && !label[q] && blue[q] >= thr) { label[q] = next; stack.push(q); }
+      }
+    }
+    if (!best || comp.n > best.n) best = comp;
+  }
+  if (!best || best.n < gw * gh * 0.005) return null;   // too small to be the panel
+
+  // Corners: the extreme points along two pairs of directions. Diagonals
+  // (x+y, x-y) suit a panel that's roughly square-on; axes (x, y) suit one
+  // turned about 45 degrees. Keep whichever quadrilateral is larger.
+  const extremes = (f) => {
+    let lo = Infinity, hi = -Infinity, pl, ph;
+    for (let i = 0; i < best.pts.length; i += 2) {
+      const v = f(best.pts[i], best.pts[i + 1]);
+      if (v < lo) { lo = v; pl = [best.pts[i], best.pts[i + 1]]; }
+      if (v > hi) { hi = v; ph = [best.pts[i], best.pts[i + 1]]; }
+    }
+    return [pl, ph];
+  };
+  const area = (q) => Math.abs(q.reduce((s, p, i) => {
+    const r = q[(i + 1) % q.length];
+    return s + p[0] * r[1] - r[0] * p[1];
+  }, 0)) / 2;
+  const [s0, s1] = extremes((x, y) => x + y), [d0, d1] = extremes((x, y) => x - y);
+  const diag = [s0, d1, s1, d0];                 // TL, TR, BR, BL in the frame
+  const [x0, x1] = extremes((x) => x), [y0, y1] = extremes((x, y) => y);
+  const axis = [y0, x1, y1, x0];                 // top, right, bottom, left
+  const quad = area(diag) >= area(axis) ? diag : axis;
+  // A real panel fills most of its quadrilateral (digits are small holes).
+  const fill = best.n / Math.max(1, area(quad));
+  if (fill < 0.6) return null;
+  // Grid cell centres -> frame fractions.
+  return {
+    quad: quad.map(([x, y]) => [((x + 0.5) * step) / img.width, ((y + 0.5) * step) / img.height]),
+    fill,
+  };
+}
+
+/**
+ * Where the digits sit inside the lit panel, for the scale this was built for
+ * (a BOLIDA jewellery scale: blue backlight, 0.000 at zero, a tens digit from
+ * 10 g). Measured on 21.xii from a photo by brightness profiles, not by a fit.
+ * panelUV: the digit box's corners as (along, across) fractions of the panel,
+ * in display order (top-left of the first visible digit, clockwise).
+ */
+export const SCALE_LAYOUT = Object.freeze({
+  panelUV: [[0.3947, 0.2623], [0.9543, 0.2472], [0.9655, 0.9334], [0.3921, 0.9489]],
+  digits: 4, hidden: 1, digitWidth: 0.6, skew: 0.2,
+});
+
+/**
+ * Set up with no dragging: find the lit panel, place the digit box from the
+ * layout, and fine-tune against the reading the scale shows (normally 0.000
+ * after TARE). The panel's corners don't say which way up the display is, so
+ * each orientation with the digits along the long side is tried; the reading
+ * decides (upside down, 0.000 has its decimal point in the wrong place).
+ * img: an RGBA camera frame (colour is needed to find the panel).
+ */
+export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
+  img = prepare(img);
+  const panel = findPanel(img);
+  if (!panel) return { ok: false, reason: "Can't see the lit blue display. Press TARE so it lights up, and get all of it in view." };
+  const P = panel.quad.map(([x, y]) => [x * img.width, y * img.height]);
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let best = null;
+  for (let k = 0; k < 4; k++) {
+    const disp = [0, 1, 2, 3].map((j) => panel.quad[(k + j) % 4]);
+    const dpx = [0, 1, 2, 3].map((j) => P[(k + j) % 4]);
+    if (dist(dpx[0], dpx[1]) < dist(dpx[1], dpx[2])) continue;   // digits run along the long side
+    const quad = layout.panelUV.map(([u, v]) => lerp(lerp(disp[0], disp[1], u), lerp(disp[3], disp[2], u), v));
+    const start = { quad, digits: layout.digits, hidden: layout.hidden, digitWidth: layout.digitWidth, skew: layout.skew };
+    const r = calibrate(img, start, expected, { starts: [[layout.digitWidth, layout.skew]] });
+    const cand = { ...r, panel: disp };
+    if (!best || (cand.ok && !best.ok) || (cand.ok === best.ok && cand.margin > best.margin)) best = cand;
+  }
+  if (!best) return { ok: false, reason: 'The blue area found is not display-shaped. Get the whole display in view.' };
+  if (!best.ok) {
+    best.reason = `Found the display but couldn't read ${expected} on it (${best.result?.reason ?? best.result?.text ?? 'no reading'}). Check it shows ${expected}, hold the phone steadier or closer.`;
+  }
+  return best;
 }

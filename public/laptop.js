@@ -1,5 +1,6 @@
 // Laptop page: live reading from a paired phone, plus a log with CSV export.
 import { csvFor, shouldAutoLog } from './log.js';
+import { enhance } from './enhance.js';
 
 const $ = (id) => document.getElementById(id);
 const code = (location.pathname.match(/^\/v\/([A-Za-z0-9]{6})$/) || [])[1]?.toUpperCase();
@@ -76,6 +77,22 @@ async function connect() {
     else setConn('Reconnecting…', 'bad');
   });
 }
+
+// Each new photo also gets a high-contrast version. The phone frames the
+// digits with a fixed margin (25% along, 40% across), so the digits are the
+// middle of the picture: measure the contrast there, not on the bezel.
+$('crop').addEventListener('load', () => {
+  const img = $('crop'), cv = $('cropEnhanced');
+  const w = img.naturalWidth, h = img.naturalHeight;
+  if (!w || !h) return;
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  const region = { x0: w * (0.5 - 1 / 3), x1: w * (0.5 + 1 / 3), y0: h * (0.5 - 0.5 / 1.8), y1: h * (0.5 + 0.5 / 1.8) };
+  ctx.putImageData(new ImageData(enhance(ctx.getImageData(0, 0, w, h), region), w, h), 0, 0);
+  cv.hidden = false;
+});
 
 function setConn(text, kind = '') {
   const el = $('conn');

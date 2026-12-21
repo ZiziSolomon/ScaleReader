@@ -1,0 +1,7 @@
+{
+ "width": 510,
+ "height": 400,
+ "channels": 3,
+ "source": "display-lit-0.000.png",
+ "note": "crop (380,300)-(1400,1100), half size; includes the light-blue box as a distractor"
+}

@@ -17,11 +17,21 @@ phone browser ──POST /api/room/CODE/reading──▶ server.mjs ──SSE /e
 | `public/phone.js`, `index.html` | Camera, draggable box, overlay, calibration, publishing. |
 | `public/laptop.js`, `view.html` | Pairing by code, live display, auto-log, CSV. |
 | `public/log.js` | Pure log helpers (auto-log rule, CSV, London timestamps). |
+| `public/enhance.js` | High-contrast view of the digits (phone and laptop), pure. |
 | `server.mjs` | Relay: rooms, auth, validation, limits, SSE, static files. No npm dependencies. |
 | `test/` | `node --test`. Synthetic renderer (`render.mjs`) plus a real photo fixture. |
 | `tools/` | Browser end-to-end check with a fake camera (dev only). |
 
 ## How reading works (recognise.js)
+
+0. **Auto set-up (the normal path).** `findPanel()` finds the lit display:
+   the largest region of strong *blueness* (blue minus the larger of red and
+   green), which picks the backlit panel over the pale blue box beside it.
+   `SCALE_LAYOUT` says where the digits sit inside the panel, measured once
+   from a photo by brightness profiles (a fit on 0.000 gave an implausible
+   shape). Of the panel's four orientations, those with the digits along the
+   long side are each calibrated; the one that reads the expected text wins,
+   which also settles which way up the phone is.
 
 1. **The box.** The user drags four corners onto the digits, numbered in the
    *display's* own orientation (1 = top-left of the first digit position). A
@@ -37,25 +47,34 @@ phone browser ──POST /api/room/CODE/reading──▶ server.mjs ──SSE /e
 4. **Local, relative contrast.** A line's dip is measured against its own
    brightest point and compared with the strongest dip in the frame, so
    backlight on/off and uneven light don't matter.
-5. **Never guess.** A segment within `margin` of the threshold, an unknown
+5. **Dips come from inside a line.** A line's ends count as background but
+   never as its dark point, and a lit segment whose darkest point is near an
+   end is "unclear". Both came from the real photo: the display's black bezel
+   sits ~10 px below the digits, and a box slid sideways can make the edge of
+   a 0 look like a 1. Decimal points are judged against the strongest point
+   in the frame (a dot dips far less than a segment), and the segment
+   threshold is 0.35 because this LCD's bottom strokes are faint (~0.5).
+6. **Never guess.** A segment within `margin` of the threshold, an unknown
    pattern, a gap inside the number, two decimal points: all make the frame
    *unreadable*, not a best guess.
-6. **Calibration is supervised.** With the scale showing a known reading
+7. **Calibration is supervised and leashed.** With the scale showing a known reading
    (0.000 after TARE), `calibrate()` searches box position/size/corners,
    digit width and lean to make every line agree with what it should show.
    Stage 1 maximises the worst margin; once every line is comfortably clear,
    stage 2 centres the strokes on the lines (otherwise the fit is
    under-determined and digits other than 0 come out unclear). An
    *unsupervised* fit was tried and removed: it confidently read "1" for 0.000.
-7. **Speed:** `prepare()` builds a summed-area table once per frame, so any
+   Even supervised, a free search could contort the box until a 0 read as an
+   expected 1, so no corner may move more than 20% of the box size.
+8. **Speed:** `prepare()` builds a summed-area table once per frame, so any
    patch mean is four lookups. Calibration is ~0.4 s on a laptop.
-8. **Stability:** same text for ≥0.8 s and ≥3 frames. The backlight relights
+9. **Stability:** same text for ≥0.8 s and ≥3 frames. The backlight relights
    when the weight changes, so a brightness *rise* restarts the clock; a
    couple of unreadable frames are tolerated. The same fact means a stable
    reading that turns unreadable as the display *dims* can't have changed, so
    it is held (`held: true`) rather than dropped. Unlit reading is therefore
    not needed on this scale.
-9. **Hidden positions:** the tens digit is blank at zero, and you can't drag
+10. **Hidden positions:** the tens digit is blank at zero, and you can't drag
    a corner onto a digit you can't see. The box goes round the digits visible
    at zero; `hidden` extra positions are extrapolated to its left.
 

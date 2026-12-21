@@ -36,31 +36,38 @@
     <div id="reason" class="reason"></div>
   </section>
 
+  <figure id="previewBox" class="preview" hidden>
+    <canvas id="preview" aria-label="High-contrast view of the digits"></canvas>
+    <figcaption>What it's reading, in high contrast</figcaption>
+  </figure>
+
   <section id="setup" class="card" hidden>
-    <h2>Set up the box</h2>
+    <h2>Set up</h2>
     <ol class="steps">
-      <li>Press <b>TARE</b> so the scale shows zero.</li>
-      <li>Drag the four corners onto the digits. <b>1</b> goes at the top-left of the first digit position and <b>2</b> at the top-right of the last, as the display reads (the phone can be sideways). Keep the box close to the digits.</li>
-      <li>Tap <b>Calibrate</b>.</li>
+      <li>Press <b>TARE</b>, so the display lights up and shows zero.</li>
+      <li>Get the <b>whole blue display</b> in the picture, as big as fits, and keep the phone still.</li>
+      <li>Tap <b>Set up automatically</b>.</li>
     </ol>
     <div class="row">
+      <button id="auto" class="primary">Set up automatically</button>
       <label>Display shows <input id="expected" value="0.000" inputmode="decimal" size="7"></label>
-      <button id="calibrate" class="primary">Calibrate</button>
     </div>
     <p id="calStatus" class="status" aria-live="polite"></p>
     <details>
-      <summary>More settings</summary>
+      <summary>Set up by hand instead</summary>
+      <p class="hint">Drag the four corners onto the digits you can see at zero: <b>1</b> at the top-left of the first digit and <b>2</b> at the top-right of the last, as the display reads (the yellow edge is the top). Then tap Calibrate.</p>
+      <div class="row">
+        <button id="calibrate" type="button">Calibrate</button>
+        <button id="rotate" type="button">Rotate corners 90°</button>
+        <button id="resetBox" type="button">Reset box</button>
+      </div>
       <div class="row">
         <label>Digits in the box <input id="digits" type="number" min="2" max="8" value="4"></label>
         <label>Hidden on the left <input id="hidden" type="number" min="0" max="3" value="1"></label>
       </div>
-      <div class="row">
-        <button id="rotate" type="button">Rotate corners 90°</button>
-        <button id="resetBox" type="button">Reset box</button>
-        <button id="torch" type="button" hidden>Torch</button>
-      </div>
-      <p class="hint">Box the digits you can see at zero. "Hidden on the left" counts positions that only light up for heavier things (like the tens digit); keep some space for them in the picture.</p>
+      <p class="hint">"Hidden on the left" counts digit positions that only light up for heavier things (like the tens digit).</p>
     </details>
+    <div class="row"><button id="torch" type="button" hidden>Torch</button></div>
   </section>
 </main>
 <script type="module" src="/phone.js"></script>

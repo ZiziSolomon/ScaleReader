@@ -1,5 +1,6 @@
 // Phone page: camera -> recogniser -> relay. See architecture.md.
-import { DEFAULT_CAL, recognise, calibrate, prepare, StabilityTracker } from './recognise.js';
+import { DEFAULT_CAL, recognise, calibrate, autoCalibrate, prepare, StabilityTracker } from './recognise.js';
+import { enhance } from './enhance.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
@@ -111,29 +112,53 @@ async function pump() {
   }
 }
 
-// A small upright picture of the display, so the laptop can check by eye.
+// An upright picture of the digits (hidden positions included), drawn into
+// cropCanvas. Sent to the laptop every few seconds, and shown on the phone in
+// high contrast. Returns the digit region within the canvas, or null.
 const cropCanvas = document.createElement('canvas');
-function makeCrop() {
+function renderCrop(maxWidth = 320) {
   if (!video.videoWidth) return null;
   const W = video.videoWidth, H = video.videoHeight;
-  const [tl, tr, br, bl] = cal.quad.map(([x, y]) => [x * W, y * H]);
+  let [tl, tr, br, bl] = cal.quad.map(([x, y]) => [x * W, y * H]);
   const along = [(tr[0] - tl[0] + br[0] - bl[0]) / 2, (tr[1] - tl[1] + br[1] - bl[1]) / 2];
+  // Stretch the left edge over the hidden positions (one digit pitch each).
+  const ext = (cal.hidden ?? 0) / (cal.digits - 1 + cal.digitWidth);
+  tl = [tl[0] - along[0] * ext, tl[1] - along[1] * ext];
+  bl = [bl[0] - along[0] * ext, bl[1] - along[1] * ext];
+  const len = Math.hypot(...along) * (1 + ext);
   const across = [(bl[0] - tl[0] + br[0] - tr[0]) / 2, (bl[1] - tl[1] + br[1] - tr[1]) / 2];
-  const len = Math.hypot(...along), hgt = Math.hypot(...across);
+  const hgt = Math.hypot(...across);
   if (len < 4 || hgt < 4) return null;
   const angle = Math.atan2(along[1], along[0]);
   const centre = [(tl[0] + tr[0] + br[0] + bl[0]) / 4, (tl[1] + tr[1] + br[1] + bl[1]) / 4];
-  // 25% margin round the box, then scale to at most 320 px wide.
-  const scale = Math.min(1, 320 / (len * 1.5));
+  // Margin round the digits: 25% each side along, 40% across.
+  const scale = Math.min(1, maxWidth / (len * 1.5));
   cropCanvas.width = Math.round(len * 1.5 * scale);
   cropCanvas.height = Math.round(hgt * 1.8 * scale);
-  const c = cropCanvas.getContext('2d');
+  const c = cropCanvas.getContext('2d', { willReadFrequently: true });
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.translate(cropCanvas.width / 2, cropCanvas.height / 2);
   c.scale(scale, scale);
   c.rotate(-angle);
   c.drawImage(video, -centre[0], -centre[1]);
-  return cropCanvas.toDataURL('image/jpeg', 0.6);
+  const w = cropCanvas.width, h = cropCanvas.height;
+  return { x0: w * (0.5 - 1 / 3), x1: w * (0.5 + 1 / 3), y0: h * (0.5 - 0.5 / 1.8), y1: h * (0.5 + 0.5 / 1.8) };
+}
+
+function makeCrop() {
+  return renderCrop() ? cropCanvas.toDataURL('image/jpeg', 0.6) : null;
+}
+
+// High-contrast view of the digits on the phone, a few times a second.
+const preview = $('preview'), pctx = preview.getContext('2d');
+function drawPreview() {
+  const region = renderCrop(480);
+  if (!region) return;
+  const w = cropCanvas.width, h = cropCanvas.height;
+  const id = cropCanvas.getContext('2d').getImageData(0, 0, w, h);
+  if (preview.width !== w || preview.height !== h) { preview.width = w; preview.height = h; }
+  pctx.putImageData(new ImageData(enhance(id, region), w, h), 0, 0);
+  $('previewBox').hidden = false;
 }
 
 // ---------- camera ----------
@@ -194,6 +219,7 @@ function grabFrame() {
   return prepare({ width: w, height: h, data: id.data, channels: 4 });
 }
 
+let lastPreview = 0;
 function tick() {
   if (video.readyState >= 2 && video.videoWidth) {
     const frame = grabFrame();
@@ -202,6 +228,7 @@ function tick() {
     showReading(st);
     draw();
     publish({ state: st.state, text: st.text });
+    if (performance.now() - lastPreview > 300) { lastPreview = performance.now(); drawPreview(); }
   }
   setTimeout(tick, FRAME_MS);
 }
@@ -338,6 +365,30 @@ function insideQuad([x, y], quad) {
 }
 
 // ---------- settings ----------
+
+$('auto').addEventListener('click', () => {
+  const expected = $('expected').value.trim();
+  localStorage.setItem('sr.expected', expected);
+  if (!video.videoWidth) return;
+  showCalStatus('Looking for the display…', '');
+  $('auto').disabled = true;
+  setTimeout(() => {
+    try {
+      const r = autoCalibrate(grabFrame(), expected);
+      if (r.ok) {
+        cal = { ...cal, ...r.cal, calibrated: true };
+        saveCal();
+        tracker.reset();
+        showCalStatus(`Set up: reads ${r.result.text}. Slack ${(r.margin * 100).toFixed(0)}% (more is better).`, 'good');
+      } else {
+        showCalStatus(r.reason, 'bad');
+      }
+    } finally {
+      $('auto').disabled = false;
+      draw();
+    }
+  }, 30);
+});
 
 $('calibrate').addEventListener('click', () => {
   const expected = $('expected').value.trim();

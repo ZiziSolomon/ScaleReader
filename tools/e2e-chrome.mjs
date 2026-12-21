@@ -46,25 +46,25 @@ const shot = async (s, file) => { const r = await cmd('Page.captureScreenshot', 
 
 try {
   const phone = await open(BASE + '/');
-  // Rough box placed by eye on the photo (display orientation: digit 1 at the bottom).
-  const rough = [[530, 765], [530, 418], [662, 418], [662, 765]].map(([x, y]) => [x / 1600, y / 1200]);
-  await ev(phone, `localStorage.setItem('sr.cal', JSON.stringify({ quad: ${JSON.stringify(rough)}, digits: 4, hidden: 1 })); location.reload(); 1`);
+  await ev(phone, `localStorage.clear(); location.reload(); 1`);
   await sleep(1500);
   await ev(phone, `document.getElementById('start').click(); 1`);
   await sleep(2500);
-  console.log('before calibrate:', await ev(phone, `[value.textContent, state.textContent, reason.textContent].join(' | ')`));
-  await ev(phone, `document.getElementById('calibrate').click(); 1`);
+  console.log('before set-up:', await ev(phone, `[value.textContent, state.textContent, reason.textContent].join(' | ')`));
+  // No dragging: auto set-up finds the blue panel.
+  await ev(phone, `document.getElementById('auto').click(); 1`);
   await sleep(4000);
-  console.log('cal status:', await ev(phone, `calStatus.textContent`));
+  console.log('set-up status:', await ev(phone, `calStatus.textContent`));
   await sleep(1500);
-  console.log('after calibrate:', await ev(phone, `[value.textContent, state.textContent, reason.textContent].join(' | ')`));
+  console.log('after set-up:', await ev(phone, `[value.textContent, state.textContent, reason.textContent].join(' | ')`));
+  console.log('contrast view shown:', await ev(phone, `!previewBox.hidden && preview.width > 0`));
   const code = await ev(phone, `code.textContent.replace(' ', '')`);
   console.log('code:', code, '| viewers pill:', await ev(phone, `viewers.textContent`));
   await shot(phone, `${S}/phone.png`);
 
   const laptop = await open(`${BASE}/v/${code}`);
   await sleep(4000);
-  console.log('laptop:', await ev(laptop, `[conn.textContent, value.textContent, state.textContent, seen.textContent, crop.hidden ? 'no crop' : 'crop shown'].join(' | ')`));
+  console.log('laptop:', await ev(laptop, `[conn.textContent, value.textContent, state.textContent, seen.textContent, crop.hidden ? 'no crop' : 'crop shown', cropEnhanced.hidden ? 'no contrast view' : 'contrast view shown'].join(' | ')`));
   console.log('phone now says:', await ev(phone, `viewers.textContent`));
   console.log('log rows:', await ev(laptop, `logBody.children.length`), '(zero is skipped)');
   await ev(laptop, `document.getElementById('logNow').click(); 1`);

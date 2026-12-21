@@ -78,3 +78,47 @@ test('real photo: the uncalibrated by-eye box does not produce a wrong number', 
   const r = recognise(photo, { quad: rough, digits: 4 });
   assert.ok(!r.ok || r.text === '0.000', `misread as ${r.text}`);
 });
+
+// --- Auto set-up: find the lit panel, no dragging --------------------------
+
+import { autoCalibrate, findPanel } from '../public/recognise.js';
+
+const sceneMeta = JSON.parse(readFileSync(new URL('./fixtures/scene-lit-0.000.json', import.meta.url)));
+const rgb = readFileSync(new URL('./fixtures/scene-lit-0.000.rgb', import.meta.url));
+// RGB -> RGBA, optionally rotated 180 degrees (phone held the other way round).
+function sceneRGBA(rot180 = false) {
+  const n = sceneMeta.width * sceneMeta.height, data = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    const j = rot180 ? n - 1 - i : i;
+    data.set([rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255], 4 * j);
+  }
+  return { width: sceneMeta.width, height: sceneMeta.height, data, channels: 4 };
+}
+
+test('real photo: finds the lit panel, not the pale blue box beside it', () => {
+  const p = findPanel(sceneRGBA());
+  assert.ok(p);
+  // Panel is at roughly x 49..144, y 51..339 in this half-size crop.
+  const xs = p.quad.map(([x]) => x * sceneMeta.width), ys = p.quad.map(([, y]) => y * sceneMeta.height);
+  assert.ok(Math.min(...xs) > 40 && Math.max(...xs) < 155, `x ${xs}`);
+  assert.ok(Math.min(...ys) > 40 && Math.max(...ys) < 350, `y ${ys}`);
+});
+
+test('real photo: auto set-up reads 0.000, either way up', () => {
+  for (const rot of [false, true]) {
+    const r = autoCalibrate(sceneRGBA(rot), '0.000');
+    assert.equal(r.ok, true, `${rot ? 'rotated' : 'upright'}: ${r.reason}`);
+    assert.equal(r.result.text, '0.000');
+  }
+});
+
+test('real photo: auto set-up refuses a reading the display is not showing', () => {
+  assert.equal(autoCalibrate(sceneRGBA(), '1.000').ok, false);
+});
+
+test('auto set-up explains when there is no lit display in view', () => {
+  const grey = { width: 50, height: 50, data: new Uint8ClampedArray(50 * 50 * 4).fill(128), channels: 4 };
+  const r = autoCalibrate(grey, '0.000');
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /blue display/);
+});

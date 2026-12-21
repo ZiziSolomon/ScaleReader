@@ -70,6 +70,11 @@ body.phone { padding-bottom: env(safe-area-inset-bottom); }
 .readout { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
 .readout .value { font: 700 2.4rem/1 ui-monospace, "Cascadia Mono", Menlo, monospace; }
 .readout .reason { flex-basis: 100%; color: var(--muted); font-size: 0.9rem; min-height: 1.2em; }
+.preview { margin: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 0.5rem; }
+.preview canvas { display: block; width: 100%; image-rendering: auto; border-radius: 6px; }
+.preview figcaption, .crop figcaption { color: var(--muted); font-size: 0.8rem; margin-top: 0.35rem; }
+.crop .pair-imgs { display: grid; gap: 0.4rem; }
+.crop canvas { display: block; width: 100%; border-radius: 6px; }
 .steps { padding-left: 1.2rem; margin: 0.2rem 0 0.6rem; }
 .steps li { margin-bottom: 0.35rem; }
 details summary { cursor: pointer; color: var(--muted); margin-top: 0.6rem; }
