@@ -333,3 +333,31 @@ test('codes and their logs survive a restart, and last 24 h after the last weigh
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(ls(dir).filter((f) => f.endsWith('.json')), [], 'file removed');
 });
+
+test('log settings: manual-only stops automatic entries; close readings merge into one row', async () => {
+  const room = await newRoom();
+  const viewerPost = (path, body) => { clock.t += 500; return post(`/api/room/${room.code}/${path}`, body); };
+  const s = await listen(room.code);
+  await s.next('log');
+  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: null });
+  const weigh = async (text) => { await reading(room, { state: 'changing', text: null }); clock.t += 100; await reading(room, { state: 'stable', text }); clock.t += 100; };
+
+  assert.equal((await viewerPost('settings', { mergeWithin: 0.002 })).status, 200);
+  assert.deepEqual(await s.next('settings'), { manualOnly: false, mergeWithin: 0.002 });
+  await weigh('1.250');
+  await weigh('1.251');
+  await weigh('1.252');          // within 0.002 of the last row each time: one row
+  await weigh('1.260');          // a new item
+  // What a laptop opening the code now would see.
+  const last = async () => { const v = await listen(room.code); const { entries } = await v.next('log'); v.close(); return entries; };
+  assert.deepEqual((await last()).map((e) => e.text), ['1.252', '1.260']);
+
+  assert.equal((await viewerPost('settings', { manualOnly: true })).status, 200);
+  await weigh('2.000');
+  assert.equal((await viewerPost('log', { text: '2.000' })).status, 200);
+  await weigh('2.001');          // manual entries are never merged into, and nothing is automatic now
+  assert.deepEqual((await last()).map((e) => [e.text, !!e.manual]), [['1.252', false], ['1.260', false], ['2.000', true]]);
+  assert.equal((await viewerPost('settings', { mergeWithin: -1 })).status, 400);
+  assert.equal((await viewerPost('settings', { manualOnly: 'yes' })).status, 400);
+  s.close();
+});

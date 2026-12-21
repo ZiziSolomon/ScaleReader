@@ -78,6 +78,12 @@ try {
   await ev(laptop, `location.reload(); 1`);
   await sleep(2500);
   console.log('after laptop reload:', await ev(laptop, `logBody.children.length + ' rows; labels: ' + [...logBody.querySelectorAll('input.label')].map(i=>i.value).filter(Boolean).join(',')`));
+  await ev(laptop, `manualOnly.click(); 1`);
+  await sleep(600);
+  const before = await ev(laptop, `logBody.children.length`);
+  await ev(laptop, `document.activeElement?.blur(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); 1`);
+  await sleep(800);
+  console.log('manual-only:', await ev(laptop, `manualOnly.checked`), '| Enter logged:', (await ev(laptop, `logBody.children.length`)) - before, 'row | button says:', await ev(laptop, `logNow.textContent`));
 
   // Recording (only if the server has RECORD_DIR).
   if (await ev(phone, `!recBox.hidden`)) {

@@ -106,3 +106,5 @@ table.log td:last-child { width: 1%; text-align: right; }
 .ver { color: var(--muted); font-size: 0.7rem; text-align: center; margin: 1.5rem 0 0.5rem; }
 input.label { width: 100%; min-width: 8rem; border: 1px solid transparent; background: transparent; padding: 0.2rem 0.3rem; border-radius: 6px; font: inherit; }
 input.label:hover, input.label:focus { border-color: var(--line); background: #fff; }
+.log-settings { margin-top: 0.4rem; font-size: 0.9rem; }
+.log-settings input[type=number] { width: 5.5rem; }

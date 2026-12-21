@@ -145,9 +145,14 @@ export function createApp(options = {}) {
 
   // --- rooms: state, saving, the shared log ---
 
-  function newRoomState({ token, lastPhone, log = [], lastAuto = null, nextId = 1 }) {
+  // Per-code log settings (anyone with the code can change them):
+  //   manualOnly: no automatic logging, only "Log this reading" / Enter;
+  //   mergeWithin: grams, or null; a new stable reading within this of the
+  //     previous automatic entry replaces it (drift settles into one row).
+  const DEFAULT_SETTINGS = { manualOnly: false, mergeWithin: null };
+  function newRoomState({ token, lastPhone, log = [], lastAuto = null, nextId = 1, settings = DEFAULT_SETTINGS }) {
     return {
-      token, lastPhone, log, lastAuto, nextId,
+      token, lastPhone, log, lastAuto, nextId, settings: { ...DEFAULT_SETTINGS, ...settings },
       viewers: new Set(), last: null, crop: null,
       bucket: o.ratePerSec, bucketAt: lastPhone, editBucket: o.logEditsPerSec, editAt: lastPhone,
     };
@@ -170,7 +175,7 @@ export function createApp(options = {}) {
         const r = rooms.get(code);
         if (!r) break;
         const file = path.join(o.stateDir, `${code}.json`);
-        const data = JSON.stringify({ token: r.token, lastPhone: r.lastPhone, log: r.log, lastAuto: r.lastAuto, nextId: r.nextId });
+        const data = JSON.stringify({ token: r.token, lastPhone: r.lastPhone, log: r.log, lastAuto: r.lastAuto, nextId: r.nextId, settings: r.settings });
         await writeFile(file + '.tmp', data, { mode: 0o600 });
         await rename(file + '.tmp', file);
         // Expired while we were writing: don't leave it behind.
@@ -216,6 +221,20 @@ export function createApp(options = {}) {
     if (what === 'log') {
       if (!(typeof body.text === 'string' && /^-?[0-9.]{1,12}$/.test(body.text))) return send(res, 400, { error: 'Bad text' });
       addEntry(code, room, body.text, now, true);
+    } else if (what === 'settings') {
+      const next = { ...room.settings };
+      if ('manualOnly' in body) {
+        if (typeof body.manualOnly !== 'boolean') return send(res, 400, { error: 'Bad setting' });
+        next.manualOnly = body.manualOnly;
+      }
+      if ('mergeWithin' in body) {
+        const v = body.mergeWithin;
+        if (!(v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1000))) return send(res, 400, { error: 'Bad setting' });
+        next.mergeWithin = v;
+      }
+      room.settings = next;
+      broadcast(room, 'settings', room.settings);
+      save(code);
     } else if (what === 'log/label') {
       // Free text from people: kept short, stored and sent as plain data
       // (pages show it with textContent; the CSV defuses formulas).
@@ -297,7 +316,17 @@ export function createApp(options = {}) {
     // The shared log: each new stable reading once (zeros too: pages can hide them).
     const d = shouldAutoLog(reading, room.lastAuto, { auto: true, skipZero: false });
     room.lastAuto = d.lastAuto;
-    if (d.log) addEntry(code, room, text, now, false);
+    if (d.log && !room.settings.manualOnly) {
+      const prev = room.log[room.log.length - 1];
+      const tol = room.settings.mergeWithin;
+      if (tol != null && prev && !prev.manual && Math.abs(Number(prev.text) - Number(text)) <= tol + 1e-9) {
+        // Same item still settling: keep one row, with the latest reading.
+        prev.text = text;
+        prev.t = now;
+        broadcast(room, 'log', { entries: room.log });
+        save(code);
+      } else addEntry(code, room, text, now, false);
+    }
     else if (now - (room.savedAt ?? 0) > 600_000) save(code);   // keep lastPhone fresh on disk
     if (crop) {
       room.crop = { crop, at: now };
@@ -380,6 +409,7 @@ export function createApp(options = {}) {
     if (room.last) sse(res, 'reading', { ...room.last, age: now - room.last.at });
     if (room.crop) sse(res, 'crop', { crop: room.crop.crop, age: now - room.crop.at });
     sse(res, 'log', { entries: room.log });
+    sse(res, 'settings', room.settings);
     room.viewers.add(res);
     const beat = setInterval(() => res.write(': ping\n\n'), o.heartbeatMs);
     beat.unref?.();
@@ -409,7 +439,7 @@ export function createApp(options = {}) {
     }
     if (p === '/api/room' && req.method === 'POST') return createRoom(req, res);
 
-    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame|log|log\/delete|log\/clear|log\/label))?$/.exec(p);
+    const m = /^\/api\/room\/([^/]+)(?:\/(reading|events|frame|log|log\/delete|log\/clear|log\/label|settings))?$/.exec(p);
     if (m) {
       const code = m[1].toUpperCase();
       if (!CODE_RE.test(code)) return send(res, 404, { error: 'No such code' });
@@ -420,7 +450,7 @@ export function createApp(options = {}) {
       if (m[2] === 'reading' && req.method === 'POST') return postReading(req, res, code);
       if (m[2] === 'events' && req.method === 'GET') return events(req, res, code);
       if (m[2] === 'frame' && req.method === 'POST') return postFrame(req, res, code);
-      if (m[2]?.startsWith('log') && req.method === 'POST') return editLog(req, res, code, m[2]);
+      if ((m[2]?.startsWith('log') || m[2] === 'settings') && req.method === 'POST') return editLog(req, res, code, m[2]);
     }
     send(res, 404, { error: 'Not found' });
   }

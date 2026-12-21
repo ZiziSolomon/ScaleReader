@@ -71,6 +71,7 @@ async function connect() {
     log = JSON.parse(e.data).entries;
     renderLog();
   });
+  es.addEventListener('settings', (e) => showSettings(JSON.parse(e.data)));
   es.addEventListener('closed', () => {
     es.close();
     setConn('Phone code expired', 'bad');
@@ -148,7 +149,32 @@ async function logRequest(path, body) {
     setConn('Offline: log change not saved', 'bad');
   }
 }
-$('logNow').addEventListener('click', () => { if (current?.text != null) logRequest('log', { text: current.text }); });
+const logCurrent = () => { if (current?.text != null) logRequest('log', { text: current.text }); };
+$('logNow').addEventListener('click', logCurrent);
+// Enter logs the reading showing, unless you're typing in a box or on a button.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.repeat || !code) return;
+  if (e.target.closest?.('input, textarea, button, select, a')) return;
+  e.preventDefault();
+  logCurrent();
+});
+
+// ---------- log settings (stored with the code, shared) ----------
+
+function showSettings(st) {
+  $('manualOnly').checked = st.manualOnly;
+  $('mergeOn').checked = st.mergeWithin != null;
+  if (st.mergeWithin != null && document.activeElement !== $('mergeWithin')) $('mergeWithin').value = st.mergeWithin;
+  $('logNow').textContent = st.manualOnly ? 'Log this reading (Enter)' : 'Log this reading';
+}
+$('manualOnly').addEventListener('change', () => logRequest('settings', { manualOnly: $('manualOnly').checked }));
+const sendMerge = () => {
+  const v = Number($('mergeWithin').value);
+  if ($('mergeOn').checked && !(v > 0)) return;
+  logRequest('settings', { mergeWithin: $('mergeOn').checked ? v : null });
+};
+$('mergeOn').addEventListener('change', sendMerge);
+$('mergeWithin').addEventListener('change', sendMerge);
 
 // What's shown (and downloaded): optionally without zeros, which are mostly
 // the empty scale between weighings.
@@ -204,7 +230,8 @@ function renderLog() {
   $('clear').disabled = log.length === 0;
 }
 renderLog();
-unitInput.addEventListener('input', renderLog);
+unitInput.addEventListener('input', () => { renderLog(); for (const el of document.querySelectorAll('.unitShow2')) el.textContent = unit(); });
+for (const el of document.querySelectorAll('.unitShow2')) el.textContent = unit();
 
 $('download').addEventListener('click', () => {
   const blob = new Blob([csvFor(shown().map((e) => ({ ...e, unit: unit() })))], { type: 'text/csv;charset=utf-8' });
