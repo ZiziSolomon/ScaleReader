@@ -23,13 +23,24 @@ test('blue backlight goes white, dark segment goes black', () => {
   assert.ok(grey(out, 40, 20, 10) < 15, `stroke ${grey(out, 40, 20, 10)}`);
 });
 
-test('measuring only the digit region keeps the bezel from washing out the digits', () => {
+test('the non-backlit bezel is cut out (white), even inside the digit region', () => {
   const img = scene();
-  const whole = enhance(img);
-  const inner = enhance(img, { x0: 4, y0: 3, x1: 36, y1: 17 });
-  const gapWhole = grey(whole, 40, 10, 10) - grey(whole, 40, 20, 10);
-  const gapInner = grey(inner, 40, 10, 10) - grey(inner, 40, 20, 10);
-  assert.ok(gapInner > gapWhole, `inner ${gapInner} vs whole ${gapWhole}`);
+  // Region deliberately includes the bezel, as a real crop does.
+  const out = enhance(img, { x0: 0, y0: 0, x1: 40, y1: 20 });
+  assert.equal(grey(out, 40, 1, 1), 255, 'bezel');
+  assert.ok(grey(out, 40, 20, 10) < 15, `stroke ${grey(out, 40, 20, 10)}`);
+  assert.ok(grey(out, 40, 10, 10) > 240, `background ${grey(out, 40, 10, 10)}`);
+});
+
+test('backlight off (not blue): nothing is cut, still stretched', () => {
+  const w = 20, h = 10, data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const v = x >= 9 && x < 11 ? 70 : 120;          // grey-green unlit LCD
+    data.set([v - 10, v, v - 15, 255], 4 * (y * w + x));
+  }
+  const out = enhance({ width: w, height: h, data });
+  assert.ok(grey(out, w, 10, 5) < 30, 'segment dark');
+  assert.ok(grey(out, w, 3, 5) > 220, 'background light');
 });
 
 test('a flat image does not blow up noise', () => {
