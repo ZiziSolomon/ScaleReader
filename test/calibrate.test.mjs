@@ -144,3 +144,21 @@ test('phone frame: finds the display although the bluer scale box fills the bott
 test('phone frame: a display caught mid-change does not set up as 0.000', () => {
   assert.equal(autoCalibrate(fixtureRGBA('phone-boxinview-changing'), '0.000').ok, false);
 });
+
+test('phone recording: set up on zero, then read other weights and the minus sign exactly', () => {
+  const meta = JSON.parse(readFileSync(new URL('./fixtures/phone-seq.json', import.meta.url)));
+  const load = (name) => {
+    const raw = readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+    const n = meta.width * meta.height, data = new Uint8ClampedArray(n * 4);
+    for (let i = 0; i < n; i++) data.set([raw[3 * i], raw[3 * i + 1], raw[3 * i + 2], 255], 4 * i);
+    return { width: meta.width, height: meta.height, data, channels: 4 };
+  };
+  const [setupName, ...rest] = Object.keys(meta.frames);
+  const a = autoCalibrate(load(setupName), meta.frames[setupName]);
+  assert.equal(a.ok, true, a.reason);
+  for (const name of rest) {
+    const r = recognise(load(name), a.cal);
+    // Unreadable would be acceptable in general, but these frames are clear.
+    assert.equal(r.text, meta.frames[name], `${name}: ${r.reason}`);
+  }
+});

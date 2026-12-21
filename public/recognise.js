@@ -64,7 +64,9 @@ export const DEFAULT_CAL = Object.freeze({
   digitWidth: 0.6,    // glyph width as a fraction of the digit pitch (rest is gap)
   skew: 0,            // italic lean: top shifted right by this many glyph widths
   threshold: 0.35,    // share of the strongest dip a segment must reach (real LCDs: faint strokes ~0.5, unlit <0.2)
-  mix: [1, 1, 1],     // colour channel weights for brightness (chooseMix drops clipped ones)
+  mix: [1, 1, 1],
+  sign: null,
+  dpAfter: null,      // a decimal point that never moves: after this position (k); null = look for it         // where a separate minus sign is (see geometry), or null     // colour channel weights for brightness (chooseMix drops clipped ones)
   minContrast: 12,    // the strongest dip must be at least this (0-255), or unreadable
   margin: 0.1,        // a segment this close to the threshold is "unclear"
 });
@@ -99,7 +101,7 @@ export function geometry(cal, w, h) {
     for (const [seg, [[x0, y0], [x1, y1], centre]] of Object.entries(SCANS)) {
       lines.push({ kind: 'seg', digit: k, seg, p0: at(i, x0, y0), p1: at(i, x1, y1), centre });
     }
-    if (k < total - 1) {
+    if (k < total - 1 && c.dpAfter == null) {
       // Decimal point: a small band across the gap after this digit, around the
       // baseline (three parallel lines, read as one), because where the dot
       // sits vertically varies between displays.
@@ -111,6 +113,13 @@ export function geometry(cal, w, h) {
         bands: [0.86, 0.93, 1.0].map((gy) => [at(i, 1 + gap * 0.25, gy), at(i, 1 + gap * 0.75, gy)]),
       });
     }
+  }
+  // A separate minus sign (some displays put it in a fixed place, left of all
+  // digit positions): one line across it, like segment g's. c.sign is its
+  // centre in digit pitches from the leftmost position's centre (null: none).
+  if (c.sign != null) {
+    const i = -hidden + c.sign;
+    lines.push({ kind: 'sign', digit: -1, p0: at(i, 0.5, 0.36), p1: at(i, 0.5, 0.64), centre: 0.5 });
   }
   // Patch size for each sample along a line: small relative to a stroke.
   const height = (Math.hypot(bl[0] - tl[0], bl[1] - tl[1]) + Math.hypot(br[0] - tr[0], br[1] - tr[1])) / 2;
@@ -261,7 +270,10 @@ function measure(img, cal) {
     // A lit segment's darkest point should be inside its line, where the
     // stroke is. A dip at the very end may be a *neighbouring* stroke (a box
     // slid sideways makes a 0's edge look like a 1), so it can't count.
-    l.edge = l.kind === 'seg' && l.on && (l.at < 0.15 || l.at > 0.85);
+    // Likewise a dark point far from where this segment's stroke should
+    // cross the line: on a real phone a 0's middle-bar line caught the edge
+    // of the stroke above it, and the 0 read as an 8.
+    l.edge = l.kind === 'seg' && l.on && (l.at < 0.15 || l.at > 0.85 || Math.abs(l.at - l.centre) > 0.3);
     if (l.edge) l.margin = 0;
   }
   return {
@@ -284,23 +296,58 @@ export function recognise(img, cal) {
   const { brightness, contrast } = m;
   if (contrast < c.minContrast) return fail('Not enough contrast', lines, brightness, contrast);
 
-  const unclear = lines.find((l) => l.margin < c.margin);
-  if (unclear) {
-    const what = unclear.kind === 'dp' ? 'decimal point' : `segment ${unclear.seg}`;
-    return fail(`Digit ${unclear.digit + 1} ${what} is unclear`, lines, brightness, contrast);
-  }
-
+  // Decide each digit as a whole, not segment by segment. Each known pattern
+  // gets a cost: how far each segment's score is on the wrong side of the
+  // threshold for that pattern. The best pattern must fit (small cost) and
+  // beat every *other* character clearly. So a borderline segment only
+  // matters when it decides between characters (0 vs 8 hangs on g alone);
+  // a faint bar on a digit nothing else could be is no reason to give up.
+  // A lit segment whose dark point is at the end of its line (edge) counts
+  // as undecided: it may be the neighbour's stroke.
   const n = positions(c);
   const digits = [];
-  for (let i = 0; i < n; i++) {
-    let mask = 0;
-    for (const l of lines) if (l.digit === i && l.kind === 'seg' && l.on) mask |= SEG[l.seg];
-    const dp = lines.some((l) => l.digit === i && l.kind === 'dp' && l.on);
-    digits.push({ mask, char: PATTERNS.get(mask), dp });
+  for (let k = 0; k < n; k++) {
+    const segs = lines.filter((l) => l.digit === k && l.kind === 'seg');
+    const score = (l) => (l.edge ? l.thr : l.score);
+    const costs = new Map();
+    for (const [mask, ch] of PATTERNS) {
+      let cost = 0;
+      for (const l of segs) {
+        const want = (mask & SEG[l.seg]) !== 0;
+        cost += want ? Math.max(0, l.thr - score(l)) : Math.max(0, score(l) - l.thr);
+      }
+      if (!costs.has(ch) || cost < costs.get(ch).cost) costs.set(ch, { cost, mask });
+    }
+    const ranked = [...costs.entries()].sort((p, q) => p[1].cost - q[1].cost);
+    const [[ch, best], [, next]] = ranked;
+    const margin = next.cost - best.cost;
+    const ok = best.cost <= c.threshold * 0.6 && margin >= c.margin;
+    digits.push({ mask: best.mask, char: ok ? ch : undefined, cost: best.cost, margin, dp: false });
+  }
+  const bad = digits.findIndex((d) => d.char === undefined);
+  if (bad >= 0) {
+    const d = digits[bad];
+    const why = d.cost > c.threshold * 0.6 ? "isn't a pattern I know" : 'is unclear';
+    return fail(`Digit ${bad + 1} ${why}`, lines, brightness, contrast, digits);
   }
 
-  const bad = digits.findIndex((d) => d.char === undefined);
-  if (bad >= 0) return fail(`Digit ${bad + 1} isn't a pattern I know`, lines, brightness, contrast, digits);
+  // Decimal point: on a display that always shows the same number of
+  // decimals, its place is part of the layout and not looked for (a dot is
+  // a small mark, and a nearby stroke can outscore it). Otherwise the
+  // darkest dot position wins, if it is clearly darker than the next one,
+  // and dark enough to be a dot at all.
+  if (c.dpAfter != null) digits[c.dpAfter].dp = true;
+  const dps = lines.filter((l) => l.kind === 'dp').sort((p, q) => q.score - p.score);
+  if (dps.length) {
+    const [first, second] = dps;
+    const floor = 0.25;
+    const runnerUp = second ? second.score : 0;
+    if (first.score > floor + c.margin && first.score - runnerUp >= c.margin) digits[first.digit].dp = true;
+    else if (first.score > floor - c.margin) return fail(`Digit ${first.digit + 1} decimal point is unclear`, lines, brightness, contrast, digits);
+  }
+
+  const signLine = lines.find((l) => l.kind === 'sign');
+  if (signLine && signLine.margin < c.margin) return fail('Minus sign is unclear', lines, brightness, contrast, digits);
 
   // Assemble: blanks are only allowed before the number starts, a minus only
   // as its first character, and at most one decimal point.
@@ -316,6 +363,10 @@ export function recognise(img, cal) {
     if (d.dp && i < n - 1) text += '.';
   }
   if (text === '' || text === '-') return fail('No digits lit', lines, brightness, contrast, digits);
+  if (signLine?.on) {
+    if (text.startsWith('-')) return fail('Two minus signs', lines, brightness, contrast, digits);
+    text = '-' + text;
+  }
   if ((text.match(/\./g) || []).length > 1) return fail('More than one decimal point', lines, brightness, contrast, digits);
   if (text.endsWith('.')) return fail('Decimal point at the end', lines, brightness, contrast, digits);
 
@@ -412,11 +463,25 @@ export function expectedMasks(text, n) {
  */
 const GOOD_ENOUGH = 0.3;  // calibration objective at which every line is comfortably clear
 
-export function calibrate(img, cal, expected, { starts } = {}) {
+/**
+ * Fit the box to frames whose readings are known. img and expected may be
+ * arrays (several frames from the same phone position, all of which must
+ * read correctly): more, and more varied, readings pin the layout down far
+ * better than zero alone, which never lights the middle bar.
+ */
+export function calibrate(img, cal, expected, { starts, keepShape = false, leashFrac = 0.2 } = {}) {
   const start = { ...DEFAULT_CAL, ...cal, quad: cal.quad.map((p) => [...p]) };
-  img = prepare(img, start.mix);
-  const want = expectedMasks(expected, positions(start));
-  if (!want) return { ok: false, cal: start, margin: -Infinity, result: null, reason: 'That reading has more digits than the box' };
+  const imgs = (Array.isArray(img) ? img : [img]).map((im) => prepare(im, start.mix));
+  const texts = Array.isArray(expected) ? expected : [expected];
+  // With a separate sign line, a leading minus is the sign, not a digit.
+  const split = (t) => (start.sign != null && t.startsWith('-') ? [true, t.slice(1)] : [false, t]);
+  const wants = texts.map((t) => {
+    const [neg, rest] = split(t);
+    const masks = expectedMasks(rest, positions(start));
+    return masks && { neg, masks };
+  });
+  if (wants.some((w) => !w)) return { ok: false, cal: start, margin: -Infinity, result: null, reason: 'That reading has more digits than the box' };
+  img = imgs[0];
 
   // Worst line's margin (signed: negative = on the wrong side), plus a little of
   // the average so the search has a slope to follow before the worst improves.
@@ -426,13 +491,12 @@ export function calibrate(img, cal, expected, { starts } = {}) {
   const px = (q) => q.map(([x, y]) => [x * img.width, y * img.height]);
   const startPx = px(start.quad);
   const side = Math.max(...startPx.map((p, i) => Math.hypot(p[0] - startPx[(i + 1) % 4][0], p[1] - startPx[(i + 1) % 4][1])));
-  const leash = 0.2 * side;
-  const objective = (c) => {
-    if (px(c.quad).some((p, i) => Math.hypot(p[0] - startPx[i][0], p[1] - startPx[i][1]) > leash)) return -Infinity;
-    const m = measure(img, c);
-    if (!m.inside) return -Infinity;
+  const leash = leashFrac * side;
+  const scoreOne = (c, im, want) => {
+    const m = measure(im, c);
+    if (!m.inside) return null;
     const margins = m.lines.map((l) => {
-      const on = l.kind === 'dp' ? want[l.digit].dp : !!(want[l.digit].mask & SEG[l.seg]);
+      const on = l.kind === 'sign' ? want.neg : l.kind === 'dp' ? want.masks[l.digit].dp : !!(want.masks[l.digit].mask & SEG[l.seg]);
       if (on && l.edge) return -0.1;           // lit only at its end: not convincing
       return on ? l.score - l.thr : l.thr - l.score;
     });
@@ -441,14 +505,26 @@ export function calibrate(img, cal, expected, { starts } = {}) {
     // long scan lines read zero fine from a box that has slid, and then other
     // digits (which light segments zero never does) come out unclear.
     const offs = m.lines
-      .filter((l) => l.kind === 'seg' && (want[l.digit].mask & SEG[l.seg]))
+      .filter((l) => l.kind === 'seg' && (want.masks[l.digit].mask & SEG[l.seg]))
       .map((l) => Math.abs(l.at - l.centre));
-    const offCentre = offs.length ? offs.reduce((s, v) => s + v, 0) / offs.length : 0;
-    const base = Math.min(...margins) + 0.2 * margins.reduce((s, v) => s + v, 0) / margins.length;
+    return {
+      base: Math.min(...margins) + 0.2 * margins.reduce((s, v) => s + v, 0) / margins.length,
+      off: offs.length ? offs.reduce((s, v) => s + v, 0) / offs.length : 0,
+    };
+  };
+  const objective = (c) => {
+    if (px(c.quad).some((p, i) => Math.hypot(p[0] - startPx[i][0], p[1] - startPx[i][1]) > leash)) return -Infinity;
+    let base = Infinity, off = 0;
+    for (let f = 0; f < imgs.length; f++) {
+      const r = scoreOne(c, imgs[f], wants[f]);
+      if (!r) return -Infinity;
+      base = Math.min(base, r.base);
+      off += r.off / imgs.length;
+    }
     // Two stages in one number: until every line is comfortably clear, only the
     // margins count; after that, only centring does (so it can't buy precision
     // by giving up clarity). The -10 keeps every stage-1 score below stage 2.
-    return base < GOOD_ENOUGH ? base - 10 : -offCentre;
+    return base < GOOD_ENOUGH ? base - 10 : -off;
   };
 
   const clone = (c) => ({ ...c, quad: c.quad.map((p) => [...p]) });
@@ -467,17 +543,21 @@ export function calibrate(img, cal, expected, { starts } = {}) {
       shift([3, 2], v, s), shift([3, 2], v, -s),                    // taller / shorter (bottom)
       shift([0, 1], v, -s), shift([0, 1], v, s),                    // taller / shorter (top)
       ...[0, 1, 2, 3].flatMap((i) => [shift([i], u, s), shift([i], u, -s), shift([i], v, s), shift([i], v, -s)]),
-      (q) => { q.digitWidth = Math.min(0.85, q.digitWidth + 0.04 * k); },
-      (q) => { q.digitWidth = Math.max(0.45, q.digitWidth - 0.04 * k); },
-      (q) => { q.skew = Math.min(0.4, q.skew + 0.06 * k); },
-      (q) => { q.skew = Math.max(-0.4, q.skew - 0.06 * k); },
+      // Digit width and lean: left alone when a measured layout supplies them
+      // (zero can't pin them down: it never lights the middle bar).
+      ...(keepShape ? [] : [
+        (q) => { q.digitWidth = Math.min(0.85, q.digitWidth + 0.04 * k); },
+        (q) => { q.digitWidth = Math.max(0.45, q.digitWidth - 0.04 * k); },
+        (q) => { q.skew = Math.min(0.4, q.skew + 0.06 * k); },
+        (q) => { q.skew = Math.max(-0.4, q.skew - 0.06 * k); },
+      ]),
     ];
   };
 
   // A few starting guesses for the two settings people can't judge by eye
   // (or just the known ones, when the caller has them).
   starts ??= [0.5, 0.6, 0.7].flatMap((dw) => [-0.1, 0, 0.1, 0.2].map((sk) => [dw, sk]));
-  let best = null, bestScore = -Infinity;
+  let best = clone(start), bestScore = -Infinity;
   for (const [digitWidth, skew] of starts) {
     {
       let c = clone({ ...start, digitWidth, skew });
@@ -496,12 +576,13 @@ export function calibrate(img, cal, expected, { starts } = {}) {
       if (sc > bestScore) { best = c; bestScore = sc; }
     }
   }
-  const result = recognise(img, best);
-  const ok = result.ok && result.text === expected;
+  const results = imgs.map((im) => recognise(im, best));
+  const ok = results.every((r, f) => r.ok && r.text === texts[f]);
   // Report the worst line's distance from the threshold: how much slack the
   // calibration has before glare or a nudge makes something unclear.
-  const margin = Math.min(...result.lines.map((l) => l.margin ?? 0));
-  return { ok, cal: best, margin, result };
+  const margin = Math.min(...results.flatMap((r) => r.lines.map((l) => l.margin ?? 0)));
+  const result = results.find((r, f) => !(r.ok && r.text === texts[f])) ?? results[0];
+  return { ok, cal: best, margin, result, results };
 }
 
 /**
@@ -609,9 +690,13 @@ export function findPanels(img, { gridWidth = 320, aspect: want = 2.9 } = {}) {
  * in display order (top-left of the first visible digit, clockwise).
  */
 export const SCALE_LAYOUT = Object.freeze({
-  panelUV: [[0.3947, 0.2623], [0.9543, 0.2472], [0.9655, 0.9334], [0.3921, 0.9489]],
-  digits: 4, hidden: 1, digitWidth: 0.6, skew: 0.2,
-});
+  // Measured by hand (21.xii) on a real phone's frame of -10.910, where every
+  // position and the minus are lit, then checked on 36 recorded frames.
+  panelUV: [[0.374, 0.289], [0.938, 0.280], [0.937, 0.965], [0.364, 0.988]],
+  digits: 4, hidden: 1, digitWidth: 0.62, skew: 0.1,
+  sign: -0.95,     // the minus: 0.95 pitches left of the tens position
+  dpAfter: 1,      // always three decimals: the point follows the units digit
+})
 
 /**
  * Set up with no dragging: find the lit panel, place the digit box from the
@@ -635,8 +720,11 @@ export function autoCalibrate(img, expected, layout = SCALE_LAYOUT) {
     const dpx = [0, 1, 2, 3].map((j) => P[(k + j) % 4]);
     if (dist(dpx[0], dpx[1]) < dist(dpx[1], dpx[2])) continue;   // digits run along the long side
     const quad = layout.panelUV.map(([u, v]) => lerp(lerp(disp[0], disp[1], u), lerp(disp[3], disp[2], u), v));
-    const start = { quad, mix: chooseMix(img, panel.quad), digits: layout.digits, hidden: layout.hidden, digitWidth: layout.digitWidth, skew: layout.skew };
-    const r = calibrate(img, start, expected, { starts: [[layout.digitWidth, layout.skew]] });
+    const start = {
+      quad, mix: chooseMix(img, panel.quad), digits: layout.digits, hidden: layout.hidden,
+      digitWidth: layout.digitWidth, skew: layout.skew, sign: layout.sign ?? null, dpAfter: layout.dpAfter ?? null,
+    };
+    const r = calibrate(img, start, expected, { starts: [[layout.digitWidth, layout.skew]], keepShape: true, leashFrac: 0.03 });
     const cand = { ...r, panel: disp };
     if (!best || (cand.ok && !best.ok) || (cand.ok === best.ok && cand.margin > best.margin)) best = cand;
   }

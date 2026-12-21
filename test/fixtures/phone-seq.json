@@ -1,0 +1,13 @@
+{
+ "width": 720,
+ "height": 350,
+ "channels": 3,
+ "source": "phone recording 2026-12-21 (720x1280), rows 150-500, full resolution; phone not moved between frames",
+ "frames": {
+  "phone-seq-05.rgb": "0.000",
+  "phone-seq-50.rgb": "-10.910",
+  "phone-seq-22.rgb": "-0.890",
+  "phone-seq-14.rgb": "10.909",
+  "phone-seq-08.rgb": "0.860"
+ }
+}
