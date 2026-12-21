@@ -51,7 +51,13 @@ phone browser ──POST /api/room/CODE/reading──▶ server.mjs ──SSE /e
    patch mean is four lookups. Calibration is ~0.4 s on a laptop.
 8. **Stability:** same text for ≥0.8 s and ≥3 frames. The backlight relights
    when the weight changes, so a brightness *rise* restarts the clock; a
-   couple of unreadable frames are tolerated.
+   couple of unreadable frames are tolerated. The same fact means a stable
+   reading that turns unreadable as the display *dims* can't have changed, so
+   it is held (`held: true`) rather than dropped. Unlit reading is therefore
+   not needed on this scale.
+9. **Hidden positions:** the tens digit is blank at zero, and you can't drag
+   a corner onto a digit you can't see. The box goes round the digits visible
+   at zero; `hidden` extra positions are extrapolated to its left.
 
 ## Server (server.mjs)
 
@@ -78,7 +84,8 @@ phone browser ──POST /api/room/CODE/reading──▶ server.mjs ──SSE /e
 - Calibration from a rough box works for about 60 of 81 trial boxes on the real
   photo (edges up to 25 px off). Boxes that run into the black bezel are the
   usual failure.
-- Only one real photo so far (zero, backlit). More fixtures needed: unlit, and
-  non-zero readings, especially ones lighting segment g (2–6, 8, 9).
+- Only one real photo so far (zero, backlit). Non-zero readings (especially
+  ones lighting segment g: 2–6, 8, 9) are tested only on synthetic images
+  until the real-phone test.
 - If the phone moves after calibration, readings become unreadable (not
   wrong, as far as tested); recalibrate.
